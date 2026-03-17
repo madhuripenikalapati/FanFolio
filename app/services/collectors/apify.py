@@ -6,12 +6,12 @@ from app.core.config import settings
 
 BASE_URL = "https://api.apify.com/v2"
 
-# Apify actor IDs for each platform
-ACTORS = {
-    "twitter": "quacker/twitter-scraper",
-    "tiktok": "clockworks/tiktok-profile-scraper",
-    "linkedin": "curious_coder/linkedin-profile-scraper",
-}
+def _actors():
+    return {
+        "twitter": settings.apify_actor_twitter,
+        "tiktok": settings.apify_actor_tiktok,
+        "linkedin": settings.apify_actor_linkedin,
+    }
 
 
 async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict) -> list[dict]:
@@ -35,7 +35,7 @@ async def collect_twitter(creator_name: str, twitter_handle: str | None = None) 
         try:
             items = await _run_actor(
                 client,
-                ACTORS["twitter"],
+                _actors()["twitter"],
                 {
                     "searchTerms": [handle],
                     "maxItems": 20,
@@ -64,7 +64,7 @@ async def collect_tiktok(tiktok_handle: str | None = None, creator_name: str = "
         try:
             items = await _run_actor(
                 client,
-                ACTORS["tiktok"],
+                _actors()["tiktok"],
                 {"profiles": [tiktok_handle], "resultsPerPage": 20},
             )
             return {
@@ -87,7 +87,7 @@ async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = 
         try:
             items = await _run_actor(
                 client,
-                ACTORS["linkedin"],
+                _actors()["linkedin"],
                 {"profileUrls": [linkedin_url]},
             )
             return {

@@ -63,7 +63,7 @@ Return a JSON object with this exact structure:
 
     try:
         response = await client.chat.completions.create(
-            model="gpt-4o",
+            model=settings.openai_model,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},

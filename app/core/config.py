@@ -40,6 +40,15 @@ class Settings(BaseSettings):
 
     # AI
     openai_api_key: str = ""
+    openai_model: str = "gpt-4o"
+
+    # Instagram API
+    instagram_api_version: str = "v19.0"
+
+    # Apify actor IDs
+    apify_actor_twitter: str = "quacker/twitter-scraper"
+    apify_actor_tiktok: str = "clockworks/tiktok-profile-scraper"
+    apify_actor_linkedin: str = "curious_coder/linkedin-profile-scraper"
 
     class Config:
         env_file = ".env"

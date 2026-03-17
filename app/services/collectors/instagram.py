@@ -2,7 +2,7 @@ import httpx
 
 from app.core.config import settings
 
-BASE_URL = "https://graph.facebook.com/v19.0"
+BASE_URL = f"https://graph.facebook.com/{settings.instagram_api_version}"
 
 
 async def collect(instagram_username: str | None = None) -> dict:
