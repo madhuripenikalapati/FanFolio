@@ -1,13 +1,26 @@
 import asyncio
+import time
 from functools import partial
 
 from pytrends.request import TrendReq
 
 
 def _sync_collect(creator_name: str) -> dict:
+    for attempt in range(3):
+        try:
+            if attempt > 0:
+                time.sleep(5 * attempt)  # 5s, 10s backoff
+            pytrends = TrendReq(hl="en-US", tz=0)
+            pytrends.build_payload([creator_name], timeframe="today 3-m")
+            return _parse_trends(pytrends, creator_name)
+        except Exception as e:
+            if attempt == 2:
+                return {"error": str(e), "creator_name": creator_name}
+    return {"error": "Failed after retries", "creator_name": creator_name}
+
+
+def _parse_trends(pytrends: TrendReq, creator_name: str) -> dict:
     try:
-        pytrends = TrendReq(hl="en-US", tz=0)
-        pytrends.build_payload([creator_name], timeframe="today 3-m")
 
         interest_over_time = pytrends.interest_over_time()
         related_queries = pytrends.related_queries()

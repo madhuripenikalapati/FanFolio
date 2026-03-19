@@ -41,12 +41,20 @@ class Settings(BaseSettings):
     # AI
     openai_api_key: str = ""
     openai_model: str = "gpt-4o"
+    grok_api_key: str = ""
+    grok_model: str = "grok-2"
+    openrouter_api_key: str = ""
+    openrouter_model: str = "google/gemma-3-27b-it:free"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.0-flash"
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
 
     # Instagram API
     instagram_api_version: str = "v19.0"
 
     # Apify actor IDs
-    apify_actor_twitter: str = "quacker/twitter-scraper"
+    apify_actor_twitter: str = "apidojo/tweet-scraper"
     apify_actor_tiktok: str = "clockworks/tiktok-profile-scraper"
     apify_actor_linkedin: str = "curious_coder/linkedin-profile-scraper"
 
