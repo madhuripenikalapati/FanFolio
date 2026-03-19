@@ -6,18 +6,20 @@ from app.core.config import settings
 
 BASE_URL = "https://api.apify.com/v2"
 
-# Apify actor IDs for each platform
-ACTORS = {
-    "twitter": "quacker/twitter-scraper",
-    "tiktok": "clockworks/tiktok-profile-scraper",
-    "linkedin": "curious_coder/linkedin-profile-scraper",
-}
+def _actors():
+    return {
+        "twitter": settings.apify_actor_twitter,
+        "tiktok": settings.apify_actor_tiktok,
+        "linkedin": settings.apify_actor_linkedin,
+    }
 
 
 async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict) -> list[dict]:
-    """Run an Apify actor synchronously (waits for completion)."""
+    """Run an Apify actor synchronously (waits for completion).
+    Apify URLs use ~ as separator, not /."""
+    actor_path = actor_id.replace("/", "~")
     resp = await client.post(
-        f"{BASE_URL}/acts/{actor_id}/run-sync-get-dataset-items",
+        f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items",
         params={"token": settings.apify_api_key},
         json=input_data,
         timeout=60,
@@ -35,7 +37,7 @@ async def collect_twitter(creator_name: str, twitter_handle: str | None = None) 
         try:
             items = await _run_actor(
                 client,
-                ACTORS["twitter"],
+                _actors()["twitter"],
                 {
                     "searchTerms": [handle],
                     "maxItems": 20,
@@ -64,13 +66,14 @@ async def collect_tiktok(tiktok_handle: str | None = None, creator_name: str = "
         try:
             items = await _run_actor(
                 client,
-                ACTORS["tiktok"],
+                _actors()["tiktok"],
                 {"profiles": [tiktok_handle], "resultsPerPage": 20},
             )
+            first = items[0] if items else {}
             return {
                 "handle": tiktok_handle,
-                "raw": items[0] if items else {},
-                "metrics": _tiktok_metrics(items[0] if items else {}),
+                "metrics": _tiktok_metrics(first),
+                "recent_videos": len(items),
             }
         except Exception as e:
             return {"error": str(e)}
@@ -87,7 +90,7 @@ async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = 
         try:
             items = await _run_actor(
                 client,
-                ACTORS["linkedin"],
+                _actors()["linkedin"],
                 {"profileUrls": [linkedin_url]},
             )
             return {
@@ -112,13 +115,17 @@ def _twitter_metrics(tweets: list[dict]) -> dict:
     }
 
 
-def _tiktok_metrics(profile: dict) -> dict:
-    stats = profile.get("stats", {})
+def _tiktok_metrics(item: dict) -> dict:
+    # Actor returns video items — author stats are in authorMeta
+    author = item.get("authorMeta", {})
     return {
-        "followers": stats.get("followerCount"),
-        "following": stats.get("followingCount"),
-        "total_likes": stats.get("heartCount"),
-        "video_count": stats.get("videoCount"),
+        "followers": author.get("fans"),
+        "following": author.get("following"),
+        "total_likes": author.get("heart"),
+        "video_count": author.get("video"),
+        "verified": author.get("verified"),
+        "nickname": author.get("nickName"),
+        "bio": author.get("signature"),
     }
 
 

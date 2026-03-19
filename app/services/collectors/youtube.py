@@ -143,6 +143,9 @@ async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_r
     for item in resp.json().get("items", []):
         snippet = item.get("snippet", {})
         stats = item.get("statistics", {})
+        duration = item.get("contentDetails", {}).get("duration", "")
+        # Flag Shorts: duration <= 60s (PT60S or less)
+        is_short = _is_short(duration)
         videos.append({
             "video_id": item["id"],
             "title": snippet.get("title"),
@@ -153,19 +156,42 @@ async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_r
             "view_count": int(stats.get("viewCount", 0)),
             "like_count": int(stats.get("likeCount", 0)),
             "comment_count": int(stats.get("commentCount", 0)),
-            "duration": item.get("contentDetails", {}).get("duration"),
+            "duration": duration,
+            "is_short": is_short,
         })
 
     return videos
+
+
+def _is_short(duration: str) -> bool:
+    """Returns True if ISO 8601 duration is <= 60 seconds."""
+    import re as _re
+    if not duration:
+        return False
+    m = _re.match(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", duration)
+    if not m:
+        return False
+    hours = int(m.group(1) or 0)
+    minutes = int(m.group(2) or 0)
+    seconds = int(m.group(3) or 0)
+    total = hours * 3600 + minutes * 60 + seconds
+    return total <= 60
 
 
 def _compute_metrics(channel: dict, videos: list[dict]) -> dict:
     if not videos:
         return {}
 
-    view_counts = [v["view_count"] for v in videos]
-    like_counts = [v["like_count"] for v in videos]
-    comment_counts = [v["comment_count"] for v in videos]
+    # Separate Shorts from long-form for cleaner metrics
+    long_form = [v for v in videos if not v.get("is_short")]
+    shorts = [v for v in videos if v.get("is_short")]
+
+    # Use long-form for primary metrics if available, else fall back to all
+    primary = long_form if long_form else videos
+
+    view_counts = [v["view_count"] for v in primary]
+    like_counts = [v["like_count"] for v in primary]
+    comment_counts = [v["comment_count"] for v in primary]
 
     avg_views = sum(view_counts) / len(view_counts)
     avg_likes = sum(like_counts) / len(like_counts)
@@ -194,10 +220,12 @@ def _compute_metrics(channel: dict, videos: list[dict]) -> dict:
         gaps = [(dates[i] - dates[i + 1]).days for i in range(len(dates) - 1)]
         cadence_days = round(sum(gaps) / len(gaps), 1)
 
-    # Growth signal: compare top half vs bottom half avg views
+    # Growth signal: compare newest half vs oldest half (long-form only, newest-first order)
     mid = n // 2
-    recent_avg = sum(sorted_views[mid:]) / max(1, len(sorted_views[mid:]))
-    older_avg = sum(sorted_views[:mid]) / max(1, len(sorted_views[:mid]))
+    recent_views = [v["view_count"] for v in primary[:mid]] if mid > 0 else view_counts
+    older_views = [v["view_count"] for v in primary[mid:]] if mid > 0 else view_counts
+    recent_avg = sum(recent_views) / max(1, len(recent_views))
+    older_avg = sum(older_views) / max(1, len(older_views))
     growth_signal = round((recent_avg - older_avg) / max(1, older_avg) * 100, 1)
 
     return {
@@ -211,6 +239,8 @@ def _compute_metrics(channel: dict, videos: list[dict]) -> dict:
         "upload_cadence_days": cadence_days,
         "growth_signal_pct": growth_signal,
         "videos_analyzed": n,
+        "long_form_count": len(long_form),
+        "shorts_count": len(shorts),
     }
 
 

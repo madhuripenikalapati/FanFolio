@@ -43,7 +43,7 @@ async def analyze_creator(
     db.add(analysis)
     await db.commit()
 
-    # Kick off background analysis
+    # Kick off background analysis (no db passed — analyzer opens its own session)
     background_tasks.add_task(
         analyzer.run_analysis,
         analysis_id=str(analysis_id),
@@ -53,7 +53,6 @@ async def analyze_creator(
         twitter_handle=request.twitter_handle,
         tiktok_handle=request.tiktok_handle,
         linkedin_url=request.linkedin_url,
-        db=db,
     )
 
     return AnalysisJobOut(

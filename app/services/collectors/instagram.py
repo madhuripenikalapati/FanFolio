@@ -2,7 +2,7 @@ import httpx
 
 from app.core.config import settings
 
-BASE_URL = "https://graph.facebook.com/v19.0"
+BASE_URL = f"https://graph.facebook.com/{settings.instagram_api_version}"
 
 
 async def collect(instagram_username: str | None = None) -> dict:
@@ -24,17 +24,18 @@ async def collect(instagram_username: str | None = None) -> dict:
 
 
 async def _fetch_by_username(client: httpx.AsyncClient, username: str) -> dict:
-    # Business Discovery API — look up another account by username
+    # Business Discovery API — username must be passed as top-level param
     resp = await client.get(
         f"{BASE_URL}/{settings.instagram_business_account_id}",
         params={
             "fields": (
-                f"business_discovery.fields("
-                f"id,name,username,biography,followers_count,follows_count,"
-                f"media_count,profile_picture_url,website,"
-                f"media{{id,caption,media_type,timestamp,like_count,comments_count,permalink}}"
-                f")"
+                "business_discovery.fields("
+                "id,name,username,biography,followers_count,follows_count,"
+                "media_count,profile_picture_url,website,"
+                "media{id,caption,media_type,timestamp,like_count,comments_count,permalink}"
+                ")"
             ),
+            "username": username,
             "access_token": settings.instagram_access_token,
         },
     )
