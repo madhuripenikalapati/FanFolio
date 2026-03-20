@@ -39,6 +39,7 @@ class CreatorAnalysis(Base):
     forecast = Column(JSON, nullable=True)          # P10/P50/P90
     revenue_proxy = Column(JSON, nullable=True)
     narrative = Column(Text, nullable=True)         # LLM-generated thesis
+    signal_quality = Column(JSON, nullable=True)    # per-source confidence
     error = Column(Text, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

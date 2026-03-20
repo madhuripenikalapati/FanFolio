@@ -24,11 +24,18 @@ class AnalysisResultOut(BaseModel):
     life_events: dict | None = None
     controversy_signals: dict | None = None
 
-    # Processed output
+    # Scores — blended (rules × weight + LLM judge × weight)
     scores: dict | None = None
-    forecast: dict | None = None
+
+    # Prediction — trajectory + blended forecast (replaces old simple forecast)
+    forecast: dict | None = None  # now contains: predicted_views, trajectory, blend_metadata
+
+    # Revenue
     revenue_proxy: dict | None = None
+
+    # Narrative & transparency
     narrative: str | None = None
+    signal_quality: dict | None = None
     error: str | None = None
 
     created_at: datetime | None = None

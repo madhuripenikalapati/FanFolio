@@ -4,7 +4,7 @@ import uuid
 from app.db.session import AsyncSessionLocal
 from app.models.analysis import AnalysisStatus, CreatorAnalysis
 from app.models.creator import Creator
-from app.services import llm
+from app.services import llm, prediction
 from app.services.collectors import apify, google_trends, instagram, news, youtube
 
 
@@ -64,7 +64,7 @@ async def run_analysis(
                 ),
             )
 
-            # --- Step 3: LLM synthesis ---
+            # --- Step 3: LLM synthesis (rules scores + LLM narrative) ---
             all_signals = {
                 "youtube": youtube_data,
                 "google_trends": trends_data,
@@ -74,16 +74,42 @@ async def run_analysis(
             }
 
             llm_result = await _safe(llm.synthesize, creator_name, all_signals)
+            rules_scores = llm_result.get("scores", {})
 
-            # --- Step 4: Revenue proxy ---
-            revenue_proxy = llm.compute_revenue_proxy(
-                youtube_data, llm_result.get("scores", {})
+            # --- Step 4: Signal quality (needed for blend weight) ---
+            signal_quality = llm.compute_signal_quality(
+                youtube_data=youtube_data,
+                instagram_data=instagram_data,
+                trends_data=trends_data,
+                news_data=news_data,
+                social_data=social_data,
+                synthesis_method=llm_result.get("synthesis_method", "rules_based"),
+            )
+            overall_confidence = signal_quality.get("overall_confidence", 50)
+
+            # --- Step 5: LLM-as-judge for score adjustments ---
+            llm_judgment = await _safe(llm.llm_judge, creator_name, rules_scores, all_signals)
+
+            # --- Step 6: Dynamic blend ---
+            blend = prediction.compute_blend_weight(overall_confidence)
+            blended_result = prediction.blend_scores(rules_scores, llm_judgment, blend)
+
+            # --- Step 7: Regression on video view trajectory ---
+            regression = prediction.compute_regression(youtube_data.get("recent_videos", []))
+
+            # --- Step 8: Final prediction ---
+            pred = prediction.build_prediction(
+                regression=regression,
+                blended_result=blended_result,
+                llm_judgment=llm_judgment,
+                youtube_data=youtube_data,
+                blend=blend,
             )
 
-            # --- Step 5: Final P10/P50/P90 forecast with LLM adjustments ---
-            forecast = _build_forecast(youtube_data, llm_result)
+            # --- Step 9: Revenue proxy (uses blended scores) ---
+            revenue_proxy = llm.compute_revenue_proxy(youtube_data, blended_result["scores"])
 
-            # --- Step 6: Persist ---
+            # --- Step 10: Persist ---
             analysis.youtube_data = youtube_data
             analysis.instagram_data = instagram_data
             analysis.trends_data = trends_data
@@ -91,10 +117,11 @@ async def run_analysis(
             analysis.social_data = social_data
             analysis.life_events = {"events": llm_result.get("life_events", [])}
             analysis.controversy_signals = {"signals": llm_result.get("controversy_signals", [])}
-            analysis.scores = llm_result.get("scores")
-            analysis.forecast = forecast
+            analysis.scores = blended_result["scores"]
+            analysis.forecast = pred
             analysis.revenue_proxy = revenue_proxy
             analysis.narrative = llm_result.get("narrative")
+            analysis.signal_quality = signal_quality
             analysis.status = AnalysisStatus.COMPLETED
             await db.commit()
 
@@ -113,26 +140,3 @@ async def _safe(fn, *args, **kwargs):
         return {"error": str(e)}
 
 
-def _build_forecast(youtube_data: dict, llm_result: dict) -> dict:
-    metrics = youtube_data.get("metrics", {})
-    adjustment = llm_result.get("forecast_adjustment", {})
-
-    p10 = metrics.get("p10_views", 0)
-    p50 = metrics.get("p50_views", 0)
-    p90 = metrics.get("p90_views", 0)
-
-    p10_mult = adjustment.get("p10_multiplier", 1.0)
-    p50_mult = adjustment.get("p50_multiplier", 1.0)
-    p90_mult = adjustment.get("p90_multiplier", 1.0)
-
-    return {
-        "base": {"p10": p10, "p50": p50, "p90": p90},
-        "adjusted": {
-            "p10": round(p10 * p10_mult),
-            "p50": round(p50 * p50_mult),
-            "p90": round(p90 * p90_mult),
-        },
-        "adjustment_reasoning": adjustment.get("reasoning"),
-        "risk_flags": llm_result.get("risk_flags", []),
-        "bullish_signals": llm_result.get("bullish_signals", []),
-    }

@@ -2,79 +2,94 @@ import httpx
 
 from app.core.config import settings
 
-BASE_URL = f"https://graph.facebook.com/{settings.instagram_api_version}"
+BASE_URL = "https://api.apify.com/v2"
 
 
 async def collect(instagram_username: str | None = None) -> dict:
     """
-    Collect Instagram data via Business Discovery API.
-    Requires instagram_username of the creator being analyzed.
-    Falls back to account-level data if no username provided.
+    Collect Instagram profile data via Apify (apify/instagram-profile-scraper).
+    No Meta token needed — scrapes public profile.
     """
-    if not settings.instagram_access_token or not settings.instagram_business_account_id:
-        return {"error": "Instagram credentials not configured"}
+    if not instagram_username:
+        return {"error": "No Instagram username provided"}
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    if not settings.apify_api_key:
+        return {"error": "Apify API key not configured"}
+
+    # Strip leading @ if present
+    username = instagram_username.lstrip("@")
+    actor_path = settings.apify_actor_instagram.replace("/", "~")
+
+    async with httpx.AsyncClient(timeout=60) as client:
         try:
-            if instagram_username:
-                return await _fetch_by_username(client, instagram_username)
-            return {"error": "No Instagram username provided"}
+            resp = await client.post(
+                f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items",
+                params={"token": settings.apify_api_key},
+                json={"usernames": [username]},
+            )
+            resp.raise_for_status()
+            items = resp.json()
+
+            if not items:
+                return {"error": f"No Instagram data returned for @{username}"}
+
+            profile = items[0]
+            return _parse_profile(profile)
+
         except Exception as e:
             return {"error": str(e)}
 
 
-async def _fetch_by_username(client: httpx.AsyncClient, username: str) -> dict:
-    # Business Discovery API — username must be passed as top-level param
-    resp = await client.get(
-        f"{BASE_URL}/{settings.instagram_business_account_id}",
-        params={
-            "fields": (
-                "business_discovery.fields("
-                "id,name,username,biography,followers_count,follows_count,"
-                "media_count,profile_picture_url,website,"
-                "media{id,caption,media_type,timestamp,like_count,comments_count,permalink}"
-                ")"
-            ),
-            "username": username,
-            "access_token": settings.instagram_access_token,
-        },
-    )
-    resp.raise_for_status()
-    data = resp.json().get("business_discovery", {})
+def _parse_profile(profile: dict) -> dict:
+    followers = profile.get("followersCount") or 0
+    following = profile.get("followsCount") or 0
+    posts_count = profile.get("postsCount") or 0
 
-    media_items = data.get("media", {}).get("data", [])
-    followers = data.get("followers_count", 0)
-
-    metrics = _compute_metrics(media_items, followers)
+    # Recent posts — actor returns them under "latestPosts"
+    posts = profile.get("latestPosts") or []
+    metrics = _compute_metrics(posts, followers)
 
     return {
-        "username": data.get("username"),
-        "name": data.get("name"),
-        "biography": data.get("biography"),
+        "username": profile.get("username"),
+        "full_name": profile.get("fullName"),
+        "biography": profile.get("biography"),
         "followers_count": followers,
-        "follows_count": data.get("follows_count"),
-        "media_count": data.get("media_count"),
-        "website": data.get("website"),
-        "profile_picture_url": data.get("profile_picture_url"),
-        "recent_media": media_items[:20],
+        "follows_count": following,
+        "media_count": posts_count,
+        "is_verified": profile.get("verified") or False,
+        "profile_pic_url": profile.get("profilePicUrl"),
+        "external_url": profile.get("externalUrl"),
+        "recent_media": [
+            {
+                "id": p.get("id"),
+                "type": p.get("type"),
+                "caption": (p.get("caption") or "")[:200],
+                "likes": p.get("likesCount") or 0,
+                "comments": p.get("commentsCount") or 0,
+                "timestamp": p.get("timestamp"),
+                "url": p.get("url"),
+            }
+            for p in posts[:20]
+        ],
         "metrics": metrics,
     }
 
 
-def _compute_metrics(media_items: list[dict], followers: int) -> dict:
-    if not media_items:
+def _compute_metrics(posts: list, followers: int) -> dict:
+    if not posts:
         return {}
 
-    likes = [m.get("like_count", 0) for m in media_items]
-    comments = [m.get("comments_count", 0) for m in media_items]
+    likes = [p.get("likesCount") or 0 for p in posts]
+    comments = [p.get("commentsCount") or 0 for p in posts]
+    n = len(posts)
 
-    avg_likes = sum(likes) / len(likes)
-    avg_comments = sum(comments) / len(comments)
+    avg_likes = sum(likes) / n
+    avg_comments = sum(comments) / n
     engagement_rate = ((avg_likes + avg_comments) / followers * 100) if followers > 0 else 0
 
-    reels = [m for m in media_items if m.get("media_type") == "VIDEO"]
-    images = [m for m in media_items if m.get("media_type") == "IMAGE"]
-    carousels = [m for m in media_items if m.get("media_type") == "CAROUSEL_ALBUM"]
+    reels = [p for p in posts if p.get("type") == "Video"]
+    images = [p for p in posts if p.get("type") == "Image"]
+    carousels = [p for p in posts if p.get("type") == "Sidecar"]
 
     return {
         "avg_likes": round(avg_likes),
@@ -83,5 +98,5 @@ def _compute_metrics(media_items: list[dict], followers: int) -> dict:
         "reels_count": len(reels),
         "images_count": len(images),
         "carousels_count": len(carousels),
-        "posts_analyzed": len(media_items),
+        "posts_analyzed": n,
     }

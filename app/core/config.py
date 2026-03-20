@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     apify_actor_twitter: str = "apidojo/tweet-scraper"
     apify_actor_tiktok: str = "clockworks/tiktok-profile-scraper"
     apify_actor_linkedin: str = "curious_coder/linkedin-profile-scraper"
+    apify_actor_instagram: str = "apify/instagram-profile-scraper"
 
     class Config:
         env_file = ".env"

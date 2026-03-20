@@ -87,6 +87,7 @@ async def get_analysis(analysis_id: str, db: AsyncSession = Depends(get_db)):
         forecast=analysis.forecast,
         revenue_proxy=analysis.revenue_proxy,
         narrative=analysis.narrative,
+        signal_quality=analysis.signal_quality,
         error=analysis.error,
         created_at=analysis.created_at,
         updated_at=analysis.updated_at,

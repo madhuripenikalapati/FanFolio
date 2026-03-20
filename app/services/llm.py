@@ -11,40 +11,73 @@ _llm_client = AsyncOpenAI(
     base_url="https://api.groq.com/openai/v1",
 )
 
-SYSTEM_PROMPT = """You are FanFolio's AI underwriter. You analyze content creators as investment opportunities.
-Given raw signals from multiple data sources, you must:
-1. Detect life events (marriage, baby, health, burnout, milestones, etc.)
-2. Assess controversies — determine if they are bullish (drove audience growth) or bearish (reputational damage)
-3. Evaluate monetization maturity
-4. Assess platform risk
-5. Generate a concise investment thesis
+SYSTEM_PROMPT = """You are FanFolio's AI underwriter analyzing content creators as investment opportunities.
+Given raw signals from multiple data sources:
+1. Detect life events from video titles/news (marriage, baby, health, burnout, milestones)
+2. Assess controversies — bullish (drove growth) or bearish (reputational damage)
+3. Write a concise 2-3 paragraph investment thesis
 
-Be nuanced. Controversy is not always bad. A creator bouncing back from drama often has a more loyal fanbase.
+Be nuanced. Controversy is not always bad.
 Always respond in valid JSON only — no markdown, no explanation outside the JSON."""
+
+JUDGE_SYSTEM_PROMPT = """You are FanFolio's scoring judge. You review rules-based scores for a content creator
+and apply small, data-grounded adjustments (±20 points max per category).
+
+Rules:
+- ONLY adjust when you have clear evidence from the signals provided.
+- Do NOT hallucinate adjustments. If signals are weak/missing, set adjustment to 0.
+- Adjustments must stay within [-20, +20] per category.
+- Always respond in valid JSON only — no markdown, no explanation outside the JSON."""
 
 
 async def synthesize(creator_name: str, all_signals: dict) -> dict:
     """
-    Try LLM synthesis first; fall back to rules-based scoring if unavailable.
+    Rules-based scores (always) + LLM narrative/life events (when available).
+    Scores are NEVER from LLM — they come from rules only.
     """
+    # Step 1: Always compute rules-based scores
+    result = _rules_synthesize(creator_name, all_signals)
+
+    # Step 2: Try LLM for narrative, life events, controversy only
     try:
-        result = await _llm_synthesize(creator_name, all_signals)
-        if result and "error" not in result:
-            return result
+        llm = await _llm_narrative(creator_name, all_signals)
+        if llm and "error" not in llm:
+            result["narrative"] = llm.get("narrative", result["narrative"])
+            result["life_events"] = llm.get("life_events", result["life_events"])
+            result["controversy_signals"] = llm.get("controversy_signals", result["controversy_signals"])
+            # Merge bullish/risk signals from both sources
+            result["bullish_signals"] = _merge_unique(
+                result["bullish_signals"], llm.get("bullish_signals", [])
+            )
+            result["risk_flags"] = _merge_unique(
+                result["risk_flags"], llm.get("risk_flags", [])
+            )
+            result["synthesis_method"] = "rules_scores+llm_narrative"
     except Exception:
-        pass
+        result["synthesis_method"] = "rules_based"
 
-    # Fallback: rules-based scoring
-    return _rules_synthesize(creator_name, all_signals)
+    return result
 
 
-async def _llm_synthesize(creator_name: str, all_signals: dict) -> dict:
+def _merge_unique(a: list, b: list) -> list:
+    seen = set()
+    merged = []
+    for item in a + b:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+async def _llm_narrative(creator_name: str, all_signals: dict) -> dict:
+    """Ask LLM ONLY for narrative, life events, controversy. No scores."""
     prompt = f"""Analyze this content creator: {creator_name}
 
-Here are all collected signals:
-{json.dumps(all_signals, indent=2, default=str)[:12000]}
+Signals collected:
+{json.dumps(all_signals, indent=2, default=str)[:10000]}
 
-Return a JSON object with this exact structure:
+Return ONLY this JSON structure:
 {{
   "life_events": [
     {{"event": "string", "detected_from": "string", "date_approx": "string", "impact": "positive|negative|neutral"}}
@@ -52,24 +85,9 @@ Return a JSON object with this exact structure:
   "controversy_signals": [
     {{"description": "string", "source": "string", "rating": "bullish|bearish|neutral", "reasoning": "string"}}
   ],
-  "scores": {{
-    "growth": 0,
-    "engagement": 0,
-    "monetization": 0,
-    "consistency": 0,
-    "trend_alignment": 0,
-    "platform_risk": 0,
-    "overall": 0
-  }},
-  "forecast_adjustment": {{
-    "p10_multiplier": 1.0,
-    "p50_multiplier": 1.0,
-    "p90_multiplier": 1.0,
-    "reasoning": "string"
-  }},
   "risk_flags": ["string"],
   "bullish_signals": ["string"],
-  "narrative": "2-3 paragraph investment thesis for this creator"
+  "narrative": "2-3 paragraph investment thesis"
 }}"""
 
     response = await _llm_client.chat.completions.create(
@@ -81,29 +99,15 @@ Return a JSON object with this exact structure:
         temperature=0.3,
     )
     raw = response.choices[0].message.content
-
-    # Strip markdown code fences if present
     raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
     raw = re.sub(r"\s*```$", "", raw.strip())
-
-    result = json.loads(raw)
-
-    # Normalize scores to 0-100 int (LLMs sometimes return 0-1 floats)
-    if "scores" in result:
-        for k, v in result["scores"].items():
-            if isinstance(v, float) and v <= 1.0:
-                result["scores"][k] = round(v * 100)
-            else:
-                result["scores"][k] = int(v)
-
-    result["synthesis_method"] = "llm"
-    return result
+    return json.loads(raw)
 
 
 def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     """
-    Fully rules-based fallback — computes all scores from raw signal data.
-    No LLM required. Always works.
+    Fully rules-based scoring — grounded in real data, no hallucination risk.
+    Always runs. LLM narrative is layered on top.
     """
     youtube = all_signals.get("youtube", {})
     trends = all_signals.get("google_trends", {})
@@ -115,7 +119,6 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     channel = youtube.get("channel", {})
 
     # --- Growth score (0-100) ---
-    growth_score = 50
     view_growth = metrics.get("growth_signal_pct", 0) or 0
     if view_growth > 20:
         growth_score = 90
@@ -123,7 +126,9 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
         growth_score = 75
     elif view_growth > 0:
         growth_score = 60
-    elif view_growth < -10:
+    elif view_growth > -10:
+        growth_score = 50
+    else:
         growth_score = 25
 
     # --- Engagement score (0-100) ---
@@ -153,42 +158,50 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
         consistency_score = 20
 
     # --- Trend alignment score (0-100) ---
-    trend_score = 50
-    trend_value = trends.get("current_interest", 0) or 0
+    trend_value = trends.get("current_score", 0) or 0
+    trend_dir = trends.get("trend_direction", "")
     if trend_value > 75:
         trend_score = 90
     elif trend_value > 50:
         trend_score = 70
     elif trend_value > 25:
         trend_score = 55
-    elif trend_value == 0:
+    elif trend_value > 0:
         trend_score = 40
+    else:
+        trend_score = 50  # no data — neutral
+    if trend_dir == "rising":
+        trend_score = min(100, trend_score + 10)
+    elif trend_dir == "declining":
+        trend_score = max(0, trend_score - 10)
 
     # --- Monetization score (0-100) ---
-    monetization_score = 50
     description = (channel.get("description") or "").lower()
     keywords = (channel.get("keywords") or "").lower()
     combined = description + " " + keywords
-    monetization_signals = ["merch", "feastables", "course", "patreon", "sponsor",
-                            "brand", "shop", "store", "membership", "affiliate",
-                            "viewstats", "lunchly", "beast games", "snack", "software company"]
+    monetization_signals = [
+        "merch", "feastables", "course", "patreon", "sponsor", "brand",
+        "shop", "store", "membership", "affiliate", "viewstats", "lunchly",
+        "beast games", "snack", "software company",
+    ]
     hit_count = sum(1 for w in monetization_signals if w in combined)
     monetization_score = min(95, 40 + hit_count * 10)
-
-    # Check Instagram ER as bonus
-    ig_er = instagram.get("engagement_rate_pct", 0) or 0
+    ig_er = instagram.get("metrics", {}).get("engagement_rate_pct", 0) or 0
     if ig_er > 3:
         monetization_score = min(95, monetization_score + 10)
 
-    # --- Platform risk score (0-100, lower = more risky) ---
-    platform_risk = 70  # default moderate-safe
+    # --- Platform risk score (0-100, higher = safer) ---
     subs = channel.get("subscriber_count", 0) or 0
     if subs > 10_000_000:
-        platform_risk = 85  # large channels rarely demonetized
-    elif subs < 100_000:
-        platform_risk = 50
+        platform_risk = 85
+    elif subs > 1_000_000:
+        platform_risk = 70
+    elif subs > 100_000:
+        platform_risk = 55
+    else:
+        platform_risk = 40
 
-    # --- Overall (weighted average) ---
+    # --- Overall (weighted) ---
     overall = round(
         growth_score * 0.25
         + engagement_score * 0.20
@@ -198,14 +211,14 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
         + platform_risk * 0.10
     )
 
-    # --- Life events: scan recent video titles ---
+    # --- Life events: scan video titles ---
     life_events = []
     life_keywords = {
         "marriage": ["married", "wedding", "engaged", "engagement", "proposal"],
         "baby": ["baby", "pregnant", "pregnancy", "expecting", "newborn"],
-        "health": ["surgery", "hospital", "sick", "cancer", "recovery", "health"],
-        "burnout": ["break", "burnout", "quit", "leaving", "mental health"],
-        "milestone": ["million", "subscribers", "anniversary", "years"],
+        "health": ["surgery", "hospital", "sick", "cancer", "recovery"],
+        "burnout": ["burnout", "quit", "leaving", "taking a break", "mental health"],
+        "milestone": ["million subscribers", "anniversary", "years on youtube"],
     }
     for video in youtube.get("recent_videos", []):
         title = (video.get("title") or "").lower()
@@ -222,49 +235,58 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     controversy_signals = []
     controversy_kws = ["controversy", "drama", "scandal", "banned", "cancelled",
                        "lawsuit", "allegations", "backlash", "beef", "feud"]
-    for article in news.get("articles", []):
+    for article in news.get("news_articles", []):
         headline = (article.get("title") or "").lower()
         if any(kw in headline for kw in controversy_kws):
             controversy_signals.append({
                 "description": article.get("title"),
                 "source": article.get("source"),
                 "rating": "neutral",
-                "reasoning": "Detected via news headline — manual review recommended",
+                "reasoning": "Detected via news headline — LLM review recommended",
             })
 
-    # --- Bullish/risk flags ---
+    # --- Bullish / risk flags ---
     bullish = []
     risk_flags = []
 
     if view_growth > 10:
-        bullish.append(f"Strong view growth (recent vs older): +{view_growth:.1f}%")
+        bullish.append(f"Strong view growth: +{view_growth:.1f}% (recent vs older videos)")
     if er > 5:
         bullish.append(f"High engagement rate: {er:.1f}%")
+    if er > 2:
+        bullish.append(f"Solid engagement rate: {er:.1f}%")
     if hit_count >= 3:
         bullish.append("Strong monetization diversification detected")
     if trend_value > 60:
-        bullish.append(f"Currently trending on Google (score: {trend_value})")
+        bullish.append(f"Currently trending on Google (score: {trend_value}/100)")
+    if trend_dir == "rising":
+        bullish.append("Google Trends direction: rising")
     if ig_er > 3:
         bullish.append(f"Strong Instagram engagement: {ig_er:.1f}%")
+    tiktok_followers = social.get("tiktok", {}).get("metrics", {}).get("followers") or 0
+    if tiktok_followers > 1_000_000:
+        bullish.append(f"Strong TikTok presence: {tiktok_followers:,} followers")
 
     if cadence > 21:
         risk_flags.append(f"Slow upload cadence: every {cadence:.0f} days")
     if view_growth < -10:
-        risk_flags.append(f"View decline detected: {view_growth:.1f}% recent vs older videos")
+        risk_flags.append(f"View decline: {view_growth:.1f}% recent vs older long-form videos")
     if controversy_signals:
         risk_flags.append(f"{len(controversy_signals)} controversy mention(s) in news")
+    if trend_dir == "declining":
+        risk_flags.append("Google Trends direction: declining")
 
-    # --- Narrative ---
-    avg_views = metrics.get("avg_views", 0) or 0
+    # --- Rules-based narrative (fallback if LLM unavailable) ---
     subs_fmt = f"{subs / 1_000_000:.1f}M" if subs >= 1_000_000 else f"{subs:,}"
+    avg_views = metrics.get("avg_views", 0) or 0
     narrative = (
-        f"{creator_name} is a content creator with {subs_fmt} subscribers and an average of "
-        f"{avg_views:,.0f} views per video. "
-        f"Engagement rate stands at {er:.1f}%, with uploads every {cadence:.0f} days on average. "
-        f"Growth momentum is {'strong' if growth_score >= 70 else 'moderate' if growth_score >= 50 else 'weak'}. "
-        f"Monetization signals score {monetization_score}/100, suggesting "
-        f"{'mature' if monetization_score >= 70 else 'developing'} revenue diversification. "
-        f"Overall investability score: {overall}/100."
+        f"{creator_name} is a content creator with {subs_fmt} subscribers averaging "
+        f"{avg_views:,.0f} views per long-form video. "
+        f"Engagement rate: {er:.1f}%. Upload cadence: every {cadence:.0f} days. "
+        f"Growth momentum is {'strong' if growth_score >= 75 else 'moderate' if growth_score >= 50 else 'weak'}. "
+        f"Monetization score {monetization_score}/100 — "
+        f"{'mature diversification' if monetization_score >= 70 else 'developing revenue streams'}. "
+        f"Overall investability: {overall}/100."
     )
 
     return {
@@ -283,12 +305,184 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
             "p10_multiplier": 1.0,
             "p50_multiplier": 1.0,
             "p90_multiplier": 1.0,
-            "reasoning": "Rules-based — no LLM adjustment applied",
+            "reasoning": "Rules-based — no adjustment applied",
         },
         "risk_flags": risk_flags,
         "bullish_signals": bullish,
         "narrative": narrative,
         "synthesis_method": "rules_based",
+    }
+
+
+async def llm_judge(creator_name: str, rules_scores: dict, all_signals: dict) -> dict:
+    """
+    LLM-as-judge: reviews rules-based scores and returns ±20pt adjustments per category.
+    Returns empty dict (with error key) if LLM unavailable — caller falls back to rules only.
+    """
+    prompt = f"""Creator: {creator_name}
+
+Rules-based scores (0-100 each):
+{json.dumps(rules_scores, indent=2)}
+
+Supporting signals (summarised):
+{json.dumps(all_signals, indent=2, default=str)[:8000]}
+
+Review each score category. Return ONLY this JSON:
+{{
+  "growth_adjustment": <int -20 to +20>,
+  "growth_reasoning": "<one sentence>",
+  "engagement_adjustment": <int -20 to +20>,
+  "engagement_reasoning": "<one sentence>",
+  "monetization_adjustment": <int -20 to +20>,
+  "monetization_reasoning": "<one sentence>",
+  "consistency_adjustment": <int -20 to +20>,
+  "consistency_reasoning": "<one sentence>",
+  "trend_alignment_adjustment": <int -20 to +20>,
+  "trend_alignment_reasoning": "<one sentence>",
+  "platform_risk_adjustment": <int -20 to +20>,
+  "platform_risk_reasoning": "<one sentence>",
+  "overall_assessment": "<2-3 sentence summary of key factors not captured by rules>"
+}}"""
+
+    try:
+        response = await _llm_client.chat.completions.create(
+            model=settings.groq_model,
+            messages=[
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+        )
+        raw = response.choices[0].message.content
+        raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+        raw = re.sub(r"\s*```$", "", raw.strip())
+        result = json.loads(raw)
+        # Normalise — ensure all adjustments are ints clamped to ±20
+        for cat in ["growth", "engagement", "monetization", "consistency", "trend_alignment", "platform_risk"]:
+            key = f"{cat}_adjustment"
+            if key in result:
+                result[key] = max(-20, min(20, int(result[key])))
+        return result
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def compute_signal_quality(
+    youtube_data: dict,
+    instagram_data: dict,
+    trends_data: dict,
+    news_data: dict,
+    social_data: dict,
+    synthesis_method: str,
+) -> dict:
+    """
+    Compute per-source confidence and overall data availability.
+    """
+    def _grade(data: dict, checks: list[tuple[str, int]]) -> tuple[str, int, list[str]]:
+        """Grade a signal source. checks = [(key_path, points)]"""
+        if not data or "error" in data:
+            return "unavailable", 0, [data.get("error", "No data") if data else "Not collected"]
+        score = 0
+        notes = []
+        for key, pts in checks:
+            val = data
+            for k in key.split("."):
+                val = val.get(k, {}) if isinstance(val, dict) else None
+            if val:
+                score += pts
+                notes.append(f"{key}: present")
+        if score >= 80:
+            status = "high"
+        elif score >= 50:
+            status = "medium"
+        elif score > 0:
+            status = "low"
+        else:
+            status = "unavailable"
+        return status, score, notes
+
+    yt_status, yt_conf, _ = _grade(youtube_data, [
+        ("channel.subscriber_count", 30),
+        ("metrics.avg_views", 20),
+        ("metrics.engagement_rate_pct", 20),
+        ("recent_videos", 30),
+    ])
+    videos_analyzed = (youtube_data or {}).get("metrics", {}).get("videos_analyzed", 0)
+    lf = (youtube_data or {}).get("metrics", {}).get("long_form_count", 0)
+    sh = (youtube_data or {}).get("metrics", {}).get("shorts_count", 0)
+
+    ig_status, ig_conf, _ = _grade(instagram_data, [
+        ("followers_count", 40),
+        ("metrics.engagement_rate_pct", 40),
+        ("recent_media", 20),
+    ])
+
+    tr_status, tr_conf, _ = _grade(trends_data, [
+        ("current_score", 50),
+        ("trend_direction", 30),
+        ("top_related_queries", 20),
+    ])
+
+    news_count = len((news_data or {}).get("news_articles", [])) + len((news_data or {}).get("web_results", []))
+    news_status = "high" if news_count >= 10 else "medium" if news_count >= 3 else "low" if news_count > 0 else "unavailable"
+    news_conf = min(100, news_count * 8)
+
+    tiktok = (social_data or {}).get("tiktok", {})
+    twitter = (social_data or {}).get("twitter", {})
+    tt_status, tt_conf, _ = _grade(tiktok, [
+        ("metrics.followers", 60),
+        ("metrics.total_likes", 40),
+    ])
+    tw_status, tw_conf, _ = _grade(twitter, [
+        ("tweets_fetched", 50),
+        ("metrics.avg_likes", 50),
+    ])
+
+    llm_conf = 75 if "llm" in synthesis_method else 0
+    llm_status = "medium" if llm_conf > 0 else "unavailable"
+
+    sources = {
+        "youtube": {
+            "status": yt_status, "confidence": yt_conf,
+            "note": f"Official API — {videos_analyzed} videos ({lf} long-form, {sh} Shorts)",
+        },
+        "instagram": {
+            "status": ig_status, "confidence": ig_conf,
+            "note": "Scraped via Apify" if ig_status != "unavailable" else (instagram_data or {}).get("error", "Not available"),
+        },
+        "google_trends": {
+            "status": tr_status, "confidence": tr_conf,
+            "note": f"90-day trend score: {(trends_data or {}).get('current_score', 'N/A')}" if tr_status != "unavailable" else (trends_data or {}).get("error", "Rate limited"),
+        },
+        "news": {
+            "status": news_status, "confidence": news_conf,
+            "note": f"{news_count} articles/results found via NewsAPI + Serper",
+        },
+        "tiktok": {
+            "status": tt_status, "confidence": tt_conf,
+            "note": "Scraped via Apify" if tt_status != "unavailable" else (tiktok or {}).get("error", "Not available"),
+        },
+        "twitter": {
+            "status": tw_status, "confidence": tw_conf,
+            "note": f"{(twitter or {}).get('tweets_fetched', 0)} tweets scraped via Apify" if tw_status != "unavailable" else (twitter or {}).get("error", "Not available"),
+        },
+        "llm_synthesis": {
+            "status": llm_status, "confidence": llm_conf,
+            "note": f"Groq {settings.groq_model} — narrative and life events only" if llm_conf > 0 else "Unavailable — rules-based narrative used",
+        },
+    }
+
+    available = [k for k, v in sources.items() if v["status"] != "unavailable"]
+    unavailable = [k for k, v in sources.items() if v["status"] == "unavailable"]
+    confs = [v["confidence"] for v in sources.values() if v["status"] != "unavailable"]
+    overall_confidence = round(sum(confs) / len(confs)) if confs else 0
+
+    return {
+        "sources": sources,
+        "available": available,
+        "unavailable": unavailable,
+        "overall_confidence": overall_confidence,
+        "note": f"{len(available)} of {len(sources)} signal sources available. Scores are rules-based from verified data.",
     }
 
 
@@ -313,24 +507,20 @@ def compute_revenue_proxy(youtube_data: dict, scores: dict) -> dict:
     }
     cpm = cpm_by_niche.get(niche, 2.5)
 
-    # Split recent videos into long-form and Shorts
     long_form = [v for v in videos if not v.get("is_short")]
     shorts = [v for v in videos if v.get("is_short")]
 
-    # Estimate monthly upload split based on observed ratio
     total_observed = max(1, len(long_form) + len(shorts))
     total_cadence = metrics.get("upload_cadence_days") or 7
     total_per_month = max(1, round(30 / total_cadence))
     lf_per_month = max(0, round(total_per_month * len(long_form) / total_observed))
     sh_per_month = max(0, round(total_per_month * len(shorts) / total_observed))
 
-    # Long-form metrics (already Shorts-excluded from collector)
     lf_avg = metrics.get("avg_views", 0) or 0
     lf_p10 = metrics.get("p10_views", 0) or 0
     lf_p50 = metrics.get("p50_views", 0) or 0
     lf_p90 = metrics.get("p90_views", 0) or 0
 
-    # Shorts metrics from raw video list
     sh_views = sorted([v["view_count"] for v in shorts]) if shorts else []
     sh_avg = round(sum(sh_views) / len(sh_views)) if sh_views else 0
     sh_p10 = sh_views[max(0, int(len(sh_views) * 0.10) - 1)] if sh_views else 0
@@ -342,6 +532,7 @@ def compute_revenue_proxy(youtube_data: dict, scores: dict) -> dict:
 
     return {
         "niche_detected": niche,
+        "disclaimer": "AdSense-only estimate. Excludes brand deals, merch, and other revenue streams.",
         "long_form": {
             "cpm_usd": cpm,
             "videos_per_month_est": lf_per_month,
@@ -370,8 +561,7 @@ def compute_revenue_proxy(youtube_data: dict, scores: dict) -> dict:
 
 
 def _detect_niche(text: str) -> str:
-    # Entertainment/challenge checked first — broad creators like MrBeast hit "software" etc.
-    if any(w in text for w in ["challenge", "stunt", "viral", "squid game", "beast games", "feastables"]):
+    if any(w in text for w in ["challenge", "viral", "stunt", "squid game", "beast games", "feastables"]):
         return "entertainment"
     if any(w in text for w in ["finance", "investing", "stock", "crypto"]):
         return "finance"
