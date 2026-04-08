@@ -15,9 +15,14 @@ class AnalysisResultOut(BaseModel):
     creator_id: str
     status: str
 
+    # Input context
+    upcoming_video: dict | None = None
+
     # Raw signals
     youtube_data: dict | None = None
     instagram_data: dict | None = None
+    twitter_data: dict | None = None
+    facebook_data: dict | None = None
     trends_data: dict | None = None
     news_data: dict | None = None
     social_data: dict | None = None
@@ -29,6 +34,7 @@ class AnalysisResultOut(BaseModel):
     forecast: dict | None = None
     revenue_proxy: dict | None = None
     narrative: str | None = None
+    underwriting_report: dict | None = None
     error: str | None = None
 
     created_at: datetime | None = None

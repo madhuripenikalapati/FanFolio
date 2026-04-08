@@ -25,12 +25,17 @@ class CreatorAnalysis(Base):
         nullable=False,
     )
 
+    # Input context
+    upcoming_video = Column(JSON, nullable=True)    # optional upcoming video details
+
     # Raw signals from each collector
     youtube_data = Column(JSON, nullable=True)
     instagram_data = Column(JSON, nullable=True)
+    twitter_data = Column(JSON, nullable=True)       # X / Twitter
+    facebook_data = Column(JSON, nullable=True)      # Facebook page / profile
     trends_data = Column(JSON, nullable=True)
     news_data = Column(JSON, nullable=True)
-    social_data = Column(JSON, nullable=True)       # Apify: X, TikTok, LinkedIn
+    social_data = Column(JSON, nullable=True)        # Apify: TikTok, LinkedIn, etc.
     life_events = Column(JSON, nullable=True)
     controversy_signals = Column(JSON, nullable=True)
 
@@ -39,6 +44,7 @@ class CreatorAnalysis(Base):
     forecast = Column(JSON, nullable=True)          # P10/P50/P90
     revenue_proxy = Column(JSON, nullable=True)
     narrative = Column(Text, nullable=True)         # LLM-generated thesis
+    underwriting_report = Column(JSON, nullable=True)  # full AI Underwriting Report
     error = Column(Text, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

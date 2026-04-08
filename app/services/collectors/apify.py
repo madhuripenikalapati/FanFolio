@@ -101,6 +101,54 @@ async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = 
             return {"error": str(e)}
 
 
+async def collect_facebook(facebook_url: str | None = None) -> dict:
+    """Collect Facebook page/profile data via Apify scraper."""
+    if not settings.apify_api_key:
+        return {"error": "Apify API key not configured"}
+
+    if not facebook_url:
+        return {"error": "Facebook URL not provided"}
+
+    async with httpx.AsyncClient() as client:
+        try:
+            items = await _run_actor(
+                client,
+                "apify/facebook-pages-scraper",
+                {"startUrls": [{"url": facebook_url}], "resultsLimit": 20},
+            )
+            page_info = items[0] if items else {}
+            posts = items[1:21] if len(items) > 1 else []
+            return {
+                "url": facebook_url,
+                "page_info": {
+                    "name": page_info.get("name"),
+                    "likes": page_info.get("likes"),
+                    "followers": page_info.get("followersCount"),
+                    "category": page_info.get("categories"),
+                    "about": page_info.get("about"),
+                },
+                "posts_fetched": len(posts),
+                "posts": posts,
+                "metrics": _facebook_metrics(posts),
+            }
+        except Exception as e:
+            return {"error": str(e)}
+
+
+def _facebook_metrics(posts: list[dict]) -> dict:
+    if not posts:
+        return {}
+    likes = [p.get("likesCount", 0) for p in posts]
+    shares = [p.get("sharesCount", 0) for p in posts]
+    comments = [p.get("commentsCount", 0) for p in posts]
+    return {
+        "avg_likes": round(sum(likes) / len(likes)) if likes else 0,
+        "avg_shares": round(sum(shares) / len(shares)) if shares else 0,
+        "avg_comments": round(sum(comments) / len(comments)) if comments else 0,
+        "posts_analyzed": len(posts),
+    }
+
+
 def _twitter_metrics(tweets: list[dict]) -> dict:
     if not tweets:
         return {}
