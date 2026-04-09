@@ -15,6 +15,9 @@ class AnalysisResultOut(BaseModel):
     creator_id: str
     status: str
 
+    # Formatted report (populated when status=completed)
+    report: dict | None = None
+
     # Raw signals
     youtube_data: dict | None = None
     instagram_data: dict | None = None

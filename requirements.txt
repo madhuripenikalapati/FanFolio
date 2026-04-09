@@ -1,11 +1,10 @@
 fastapi
 uvicorn[standard]
 sqlalchemy[asyncio]
-asyncpg
-psycopg2-binary
+aiosqlite
 pydantic-settings
-alembic
 httpx
 openai
+anthropic
 pytrends
 apify-client

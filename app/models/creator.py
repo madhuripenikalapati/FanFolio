@@ -1,7 +1,6 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, DateTime, String, Text, Uuid, func
 
 from app.db.session import Base
 
@@ -9,7 +8,7 @@ from app.db.session import Base
 class Creator(Base):
     __tablename__ = "creators"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     youtube_channel_id = Column(String, unique=True, nullable=True, index=True)
     name = Column(String, nullable=True)
     handle = Column(String, nullable=True)

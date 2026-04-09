@@ -94,7 +94,7 @@ async def _fetch_channel_metadata(client: httpx.AsyncClient, channel_id: str) ->
     }
 
 
-async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_results: int = 30) -> list[dict]:
+async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_results: int = 50) -> list[dict]:
     # Get uploads playlist ID
     resp = await client.get(
         f"{BASE_URL}/channels",
@@ -209,9 +209,10 @@ def _compute_metrics(channel: dict, videos: list[dict]) -> dict:
     p50 = sorted_views[max(0, int(n * 0.50) - 1)]
     p90 = sorted_views[min(n - 1, int(n * 0.90))]
 
-    # Upload cadence (days between videos)
+    # Upload cadence (days between long-form videos — Shorts excluded to avoid noise)
     cadence_days = None
-    dated = [v for v in videos if v.get("published_at")]
+    cadence_source = long_form if long_form else videos
+    dated = [v for v in cadence_source if v.get("published_at")]
     if len(dated) >= 2:
         dates = sorted(
             [datetime.fromisoformat(v["published_at"].replace("Z", "+00:00")) for v in dated],
@@ -229,6 +230,7 @@ def _compute_metrics(channel: dict, videos: list[dict]) -> dict:
     growth_signal = round((recent_avg - older_avg) / max(1, older_avg) * 100, 1)
 
     return {
+        "subscriber_count": channel.get("subscriber_count", 0),
         "avg_views": round(avg_views),
         "avg_likes": round(avg_likes),
         "avg_comments": round(avg_comments),

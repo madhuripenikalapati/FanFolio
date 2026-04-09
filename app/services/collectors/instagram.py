@@ -7,24 +7,25 @@ BASE_URL = f"https://graph.facebook.com/{settings.instagram_api_version}"
 
 async def collect(instagram_username: str | None = None) -> dict:
     """
-    Collect Instagram data via Business Discovery API.
-    Requires instagram_username of the creator being analyzed.
-    Falls back to account-level data if no username provided.
+    Try Meta Business Discovery API first; fall back to Apify Instagram scraper.
     """
-    if not settings.instagram_access_token or not settings.instagram_business_account_id:
-        return {"error": "Instagram credentials not configured"}
+    if not instagram_username:
+        return {"error": "No Instagram username provided"}
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        try:
-            if instagram_username:
+    # Try Meta Business Discovery API first (requires linked Business account)
+    if settings.instagram_access_token and settings.instagram_business_account_id:
+        async with httpx.AsyncClient(timeout=20) as client:
+            try:
                 return await _fetch_by_username(client, instagram_username)
-            return {"error": "No Instagram username provided"}
-        except Exception as e:
-            return {"error": str(e)}
+            except Exception:
+                pass  # Fall through to Apify
+
+    # Fallback: Apify Instagram scraper (works for any public account)
+    from app.services.collectors.apify import collect_instagram
+    return await collect_instagram(instagram_username)
 
 
 async def _fetch_by_username(client: httpx.AsyncClient, username: str) -> dict:
-    # Business Discovery API — username must be passed as top-level param
     resp = await client.get(
         f"{BASE_URL}/{settings.instagram_business_account_id}",
         params={
@@ -44,7 +45,6 @@ async def _fetch_by_username(client: httpx.AsyncClient, username: str) -> dict:
 
     media_items = data.get("media", {}).get("data", [])
     followers = data.get("followers_count", 0)
-
     metrics = _compute_metrics(media_items, followers)
 
     return {

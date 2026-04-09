@@ -9,6 +9,7 @@ from app.models.creator import Creator
 from app.schemas.analysis import AnalysisJobOut, AnalysisResultOut
 from app.schemas.creator import AnalyzeRequest
 from app.services import analyzer
+from app.services.formatter import build_report
 
 router = APIRouter(prefix="/creators", tags=["creators"])
 
@@ -72,10 +73,25 @@ async def get_analysis(analysis_id: str, db: AsyncSession = Depends(get_db)):
     if not analysis:
         raise HTTPException(status_code=404, detail="Analysis not found")
 
+    report = None
+    if analysis.status == "completed":
+        report = build_report(
+            youtube_data=analysis.youtube_data,
+            instagram_data=analysis.instagram_data,
+            trends_data=analysis.trends_data,
+            social_data=analysis.social_data,
+            scores=analysis.scores,
+            forecast=analysis.forecast,
+            revenue_proxy=analysis.revenue_proxy,
+            narrative=analysis.narrative,
+            controversy_signals=analysis.controversy_signals,
+        )
+
     return AnalysisResultOut(
         analysis_id=str(analysis.id),
         creator_id=str(analysis.creator_id),
         status=analysis.status,
+        report=report,
         youtube_data=analysis.youtube_data,
         instagram_data=analysis.instagram_data,
         trends_data=analysis.trends_data,

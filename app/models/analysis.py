@@ -1,7 +1,6 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, Enum, ForeignKey, Text, func
-from sqlalchemy.dialects.postgresql import JSON, UUID
+from sqlalchemy import Column, DateTime, Enum, ForeignKey, JSON, Text, Uuid, func
 from sqlalchemy.orm import relationship
 
 from app.db.session import Base
@@ -17,10 +16,10 @@ class AnalysisStatus:
 class CreatorAnalysis(Base):
     __tablename__ = "creator_analyses"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    creator_id = Column(UUID(as_uuid=True), ForeignKey("creators.id"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    creator_id = Column(Uuid(as_uuid=True), ForeignKey("creators.id"), nullable=False, index=True)
     status = Column(
-        Enum("pending", "processing", "completed", "failed", name="analysis_status"),
+        Enum("pending", "processing", "completed", "failed"),
         default="pending",
         nullable=False,
     )

@@ -6,13 +6,6 @@ from app.core.config import settings
 
 BASE_URL = "https://api.apify.com/v2"
 
-def _actors():
-    return {
-        "twitter": settings.apify_actor_twitter,
-        "tiktok": settings.apify_actor_tiktok,
-        "linkedin": settings.apify_actor_linkedin,
-    }
-
 
 async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict) -> list[dict]:
     """Run an Apify actor synchronously (waits for completion).
@@ -22,40 +15,55 @@ async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict)
         f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items",
         params={"token": settings.apify_api_key},
         json=input_data,
-        timeout=60,
+        timeout=120,
     )
     resp.raise_for_status()
     return resp.json()
 
 
 async def collect_twitter(creator_name: str, twitter_handle: str | None = None) -> dict:
+    """Use native Twitter API v2 (bearer token). Apify not needed for Twitter."""
+    from app.services.collectors.twitter import collect as twitter_collect
+    return await twitter_collect(twitter_handle or creator_name)
+
+
+async def collect_instagram(instagram_username: str | None = None) -> dict:
     if not settings.apify_api_key:
         return {"error": "Apify API key not configured"}
 
-    handle = twitter_handle or creator_name
+    if not instagram_username:
+        return {"error": "Instagram username not provided"}
+
     async with httpx.AsyncClient() as client:
         try:
-            items = await _run_actor(
+            # First call: profile details (includes followersCount + latestPosts)
+            details = await _run_actor(
                 client,
-                _actors()["twitter"],
+                settings.apify_actor_instagram,
                 {
-                    "searchTerms": [handle],
-                    "maxItems": 20,
-                    "queryType": "Latest",
+                    "directUrls": [f"https://www.instagram.com/{instagram_username}/"],
+                    "resultsType": "details",
                 },
             )
-            tweets = items[:20] if items else []
-            return {
-                "handle": handle,
-                "tweets_fetched": len(tweets),
-                "tweets": tweets,
-                "metrics": _twitter_metrics(tweets),
-            }
+            profile = details[0] if details else {}
+
+            # Second call: recent posts for engagement metrics
+            post_items = await _run_actor(
+                client,
+                settings.apify_actor_instagram,
+                {
+                    "directUrls": [f"https://www.instagram.com/{instagram_username}/"],
+                    "resultsType": "posts",
+                    "resultsLimit": 20,
+                },
+            )
+            posts = [p for p in (post_items or []) if "error" not in p]
+            return _parse_instagram(instagram_username, profile, posts)
         except Exception as e:
             return {"error": str(e)}
 
 
-async def collect_tiktok(tiktok_handle: str | None = None, creator_name: str = "") -> dict:
+async def collect_tiktok(tiktok_handle: str | None = None) -> dict:
     if not settings.apify_api_key:
         return {"error": "Apify API key not configured"}
 
@@ -66,7 +74,7 @@ async def collect_tiktok(tiktok_handle: str | None = None, creator_name: str = "
         try:
             items = await _run_actor(
                 client,
-                _actors()["tiktok"],
+                settings.apify_actor_tiktok,
                 {"profiles": [tiktok_handle], "resultsPerPage": 20},
             )
             first = items[0] if items else {}
@@ -79,7 +87,7 @@ async def collect_tiktok(tiktok_handle: str | None = None, creator_name: str = "
             return {"error": str(e)}
 
 
-async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = "") -> dict:
+async def collect_linkedin(linkedin_url: str | None = None) -> dict:
     if not settings.apify_api_key:
         return {"error": "Apify API key not configured"}
 
@@ -90,7 +98,7 @@ async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = 
         try:
             items = await _run_actor(
                 client,
-                _actors()["linkedin"],
+                settings.apify_actor_linkedin,
                 {"profileUrls": [linkedin_url]},
             )
             return {
@@ -101,18 +109,44 @@ async def collect_linkedin(linkedin_url: str | None = None, creator_name: str = 
             return {"error": str(e)}
 
 
-def _twitter_metrics(tweets: list[dict]) -> dict:
-    if not tweets:
-        return {}
-    likes = [t.get("likeCount", 0) for t in tweets]
-    retweets = [t.get("retweetCount", 0) for t in tweets]
-    replies = [t.get("replyCount", 0) for t in tweets]
+def _parse_instagram(username: str, profile: dict, posts: list[dict]) -> dict:
+    # resultsType="details" fields
+    owner = profile.get("username") or profile.get("ownerUsername") or username
+    followers = profile.get("followersCount", 0) or 0
+    follows = profile.get("followsCount", 0) or 0
+    biography = profile.get("biography", "")
+    full_name = profile.get("fullName", "") or profile.get("ownerFullName", "")
+    media_count = profile.get("postsCount", len(posts))
+
+    likes = [p.get("likesCount", 0) or 0 for p in posts]
+    comments = [p.get("commentsCount", 0) or 0 for p in posts]
+    avg_likes = sum(likes) / len(likes) if likes else 0
+    avg_comments = sum(comments) / len(comments) if comments else 0
+    engagement_rate = ((avg_likes + avg_comments) / followers * 100) if followers > 0 else 0
+
+    reels = [p for p in posts if p.get("type") == "Video"]
+    images = [p for p in posts if p.get("type") == "Image"]
+    carousels = [p for p in posts if p.get("type") == "Sidecar"]
+
     return {
-        "avg_likes": round(sum(likes) / len(likes)),
-        "avg_retweets": round(sum(retweets) / len(retweets)),
-        "avg_replies": round(sum(replies) / len(replies)),
-        "tweets_analyzed": len(tweets),
+        "username": owner,
+        "name": full_name,
+        "biography": biography,
+        "followers_count": followers,
+        "follows_count": follows,
+        "media_count": media_count,
+        "recent_media": posts[:20],
+        "metrics": {
+            "avg_likes": round(avg_likes),
+            "avg_comments": round(avg_comments),
+            "engagement_rate_pct": round(engagement_rate, 2),
+            "reels_count": len(reels),
+            "images_count": len(images),
+            "carousels_count": len(carousels),
+            "posts_analyzed": len(posts),
+        },
     }
+
 
 
 def _tiktok_metrics(item: dict) -> dict:
@@ -136,12 +170,10 @@ async def collect(
     linkedin_url: str | None = None,
 ) -> dict:
     """Run all Apify collectors in parallel."""
-    twitter_task = collect_twitter(creator_name, twitter_handle)
-    tiktok_task = collect_tiktok(tiktok_handle, creator_name)
-    linkedin_task = collect_linkedin(linkedin_url, creator_name)
-
     twitter_data, tiktok_data, linkedin_data = await asyncio.gather(
-        twitter_task, tiktok_task, linkedin_task
+        collect_twitter(creator_name, twitter_handle),
+        collect_tiktok(tiktok_handle),
+        collect_linkedin(linkedin_url),
     )
 
     return {
