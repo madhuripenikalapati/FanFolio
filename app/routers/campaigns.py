@@ -128,17 +128,27 @@ async def get_campaign_by_analysis(analysis_id: str, db: AsyncSession = Depends(
 
 @router.get("/{campaign_id}")
 async def get_campaign(campaign_id: str, db: AsyncSession = Depends(get_db)):
-    """Get a single campaign by ID."""
+    """Get a single campaign by ID, enriched with creator info."""
     result = await db.execute(
-        select(Campaign).where(Campaign.id == uuid.UUID(campaign_id))
+        select(Campaign, Creator)
+        .join(Creator, Campaign.creator_id == Creator.id)
+        .where(Campaign.id == uuid.UUID(campaign_id))
     )
-    campaign = result.scalar_one_or_none()
-    if not campaign:
+    row = result.one_or_none()
+    if not row:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    campaign, creator = row
+    d = _campaign_to_dict(campaign)
+    d["creator_name"] = creator.name or ""
+    d["creator_handle"] = creator.handle or ""
+    d["creator_thumbnail"] = creator.thumbnail_url or ""
+    d["ai_score"] = creator.ai_score or 0
+    d["risk_level"] = creator.risk_level or "Medium"
+    d["genres"] = creator.genres or []
     return {
         "status": "success",
         "message": "Campaign found",
-        "data": _campaign_to_dict(campaign),
+        "data": d,
     }
 
 
