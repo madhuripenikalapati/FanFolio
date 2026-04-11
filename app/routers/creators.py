@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.models.analysis import CreatorAnalysis
 from app.models.creator import Creator
-from app.schemas.analysis import AnalysisJobOut, AnalysisResultOut
 from app.schemas.creator import AnalyzeRequest
 from app.services import analyzer
 from app.services.formatter import build_report
@@ -14,7 +13,7 @@ from app.services.formatter import build_report
 router = APIRouter(prefix="/creators", tags=["creators"])
 
 
-@router.post("/analyze", response_model=AnalysisJobOut, status_code=202)
+@router.post("/analyze", status_code=202)
 async def analyze_creator(
     request: AnalyzeRequest,
     background_tasks: BackgroundTasks,
@@ -29,7 +28,6 @@ async def analyze_creator(
     - YouTube handle: @MrBeast
     - Full YouTube URL: https://www.youtube.com/@MrBeast
     """
-    # Generate UUIDs upfront to avoid async ORM attribute access issues
     creator_id = uuid.uuid4()
     analysis_id = uuid.uuid4()
 
@@ -44,7 +42,6 @@ async def analyze_creator(
     db.add(analysis)
     await db.commit()
 
-    # Kick off background analysis (no db passed — analyzer opens its own session)
     background_tasks.add_task(
         analyzer.run_analysis,
         analysis_id=str(analysis_id),
@@ -56,14 +53,18 @@ async def analyze_creator(
         linkedin_url=request.linkedin_url,
     )
 
-    return AnalysisJobOut(
-        analysis_id=str(analysis_id),
-        creator_id=str(creator_id),
-        status="pending",
-    )
+    return {
+        "status": "success",
+        "message": "Analysis started. Poll /api/v1/creators/analysis/{} for results.".format(analysis_id),
+        "data": {
+            "analysis_id": str(analysis_id),
+            "creator_id": str(creator_id),
+            "status": "pending",
+        },
+    }
 
 
-@router.get("/analysis/{analysis_id}", response_model=AnalysisResultOut)
+@router.get("/analysis/{analysis_id}")
 async def get_analysis(analysis_id: str, db: AsyncSession = Depends(get_db)):
     """
     Poll this endpoint for analysis results.
@@ -87,23 +88,14 @@ async def get_analysis(analysis_id: str, db: AsyncSession = Depends(get_db)):
             controversy_signals=analysis.controversy_signals,
         )
 
-    return AnalysisResultOut(
-        analysis_id=str(analysis.id),
-        creator_id=str(analysis.creator_id),
-        status=analysis.status,
-        report=report,
-        youtube_data=analysis.youtube_data,
-        instagram_data=analysis.instagram_data,
-        trends_data=analysis.trends_data,
-        news_data=analysis.news_data,
-        social_data=analysis.social_data,
-        life_events=analysis.life_events,
-        controversy_signals=analysis.controversy_signals,
-        scores=analysis.scores,
-        forecast=analysis.forecast,
-        revenue_proxy=analysis.revenue_proxy,
-        narrative=analysis.narrative,
-        error=analysis.error,
-        created_at=analysis.created_at,
-        updated_at=analysis.updated_at,
-    )
+    return {
+        "status": "success",
+        "message": "Analysis fetched successfully",
+        "data": {
+            "analysis_id": str(analysis.id),
+            "creator_id": str(analysis.creator_id),
+            "status": analysis.status,
+            "report": report,
+            "error": analysis.error,
+        },
+    }

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import uuid
 
@@ -75,8 +77,8 @@ async def run_analysis(
 
             llm_result = await _safe(llm.synthesize, creator_name, all_signals)
 
-            # --- Step 4: Revenue proxy ---
-            revenue_proxy = llm.compute_revenue_proxy(youtube_data)
+            # --- Step 4: Revenue proxy (pass llm_result so Claude's RPM estimates are used) ---
+            revenue_proxy = llm.compute_revenue_proxy(youtube_data, llm_result)
 
             # --- Step 5: Final P10/P50/P90 forecast with LLM adjustments + timeframes ---
             forecast = _build_forecast(youtube_data, llm_result)
@@ -105,6 +107,23 @@ async def run_analysis(
             analysis.revenue_proxy = revenue_proxy
             analysis.narrative = llm_result.get("narrative")
             analysis.status = AnalysisStatus.COMPLETED
+
+            # --- Step 9: Enrich Creator record for marketplace ---
+            creator = await db.get(Creator, uuid.UUID(creator_id))
+            if creator:
+                ai_score = scores.get("overall", 0)
+                niche_raw = revenue_proxy.get("niche_detected", "general")
+                yt_metrics = youtube_data.get("metrics", {})
+                yt_channel = youtube_data.get("channel", {})
+                growth_pct = yt_metrics.get("velocity_trend_pct", 0) or yt_metrics.get("growth_signal_pct", 0) or 0
+                creator.genres = _genres_for_niche(niche_raw)
+                creator.niche = niche_raw
+                creator.ai_score = ai_score
+                creator.risk_level = _risk_level(ai_score)
+                creator.subscribers_str = _fmt_num(yt_channel.get("subscriber_count", 0))
+                creator.avg_views_str = f"~{_fmt_num(yt_metrics.get('avg_views', 0))}"
+                creator.growth_rate_str = f"+{growth_pct:.0f}%" if growth_pct >= 0 else f"{growth_pct:.0f}%"
+
             await db.commit()
 
         except Exception as e:
@@ -122,35 +141,134 @@ async def _safe(fn, *args, **kwargs):
         return {"error": str(e)}
 
 
+# ── Creator enrichment helpers ─────────────────────────────────────────────────
+
+_NICHE_GENRES: dict[str, list[str]] = {
+    "finance":       ["Finance", "Investing", "Business"],
+    "business":      ["Business", "Entrepreneurship"],
+    "tech":          ["Tech", "AI", "Software"],
+    "education":     ["Education", "Tutorials", "Learning"],
+    "health":        ["Health", "Fitness", "Wellness"],
+    "beauty":        ["Beauty", "Fashion", "Lifestyle"],
+    "food":          ["Food", "Cooking", "Recipes"],
+    "travel":        ["Travel", "Vlogging", "Lifestyle"],
+    "gaming":        ["Gaming", "Esports"],
+    "entertainment": ["Entertainment", "Comedy"],
+    "sports":        ["Sports"],
+    "music":         ["Music"],
+    "science":       ["Science", "Education"],
+    "news":          ["News", "Politics"],
+    "general":       ["Lifestyle"],
+}
+
+
+def _genres_for_niche(niche: str) -> list[str]:
+    niche = (niche or "general").lower()
+    for key, genres in _NICHE_GENRES.items():
+        if key in niche:
+            return genres
+    return _NICHE_GENRES["general"]
+
+
+def _risk_level(ai_score: int) -> str:
+    if ai_score >= 80:
+        return "Low"
+    if ai_score >= 70:
+        return "Low-Med"
+    if ai_score >= 60:
+        return "Medium"
+    return "High"
+
+
+def _fmt_num(n: int | float | None) -> str:
+    if not n:
+        return "0"
+    if n >= 1_000_000_000:
+        return f"{n / 1_000_000_000:.1f}B"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M".rstrip("0").rstrip(".")
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}K".rstrip("0").rstrip(".")
+    return str(round(n))
+
+
 def _build_forecast(youtube_data: dict, llm_result: dict) -> dict:
+    """
+    Accurate per-video × cadence forecast using last5_avg as best current estimate.
+
+    Base: last5_avg_views (most recent 5 videos — best next-video signal)
+    Spread: historical P10/P90 ratios relative to P50
+    Trend: velocity_trend_pct dampened by 40% to avoid over-projection
+    LLM: forecast_adjustment multipliers from Claude's analysis
+    """
     metrics = youtube_data.get("metrics", {})
     adjustment = llm_result.get("forecast_adjustment", {})
 
-    p10 = metrics.get("p10_views", 0)
-    p50 = metrics.get("p50_views", 0)
-    p90 = metrics.get("p90_views", 0)
     cadence = metrics.get("upload_cadence_days", 7) or 7
+    vel_trend_pct = metrics.get("velocity_trend_pct", 0) or 0
+    recent_vpd = metrics.get("recent_avg_views_per_day", 0) or 0
+    older_vpd = metrics.get("older_avg_views_per_day", 0) or 0
 
-    p10_mult = adjustment.get("p10_multiplier", 1.0)
-    p50_mult = adjustment.get("p50_multiplier", 1.0)
-    p90_mult = adjustment.get("p90_multiplier", 1.0)
+    # Per-video view baselines
+    p10_per_vid = metrics.get("p10_views", 0)
+    p50_per_vid = metrics.get("p50_views", 0)
+    p90_per_vid = metrics.get("p90_views", 0)
+    last5_avg = metrics.get("last5_avg_views", 0) or 0
 
-    p10_adj = round(p10 * p10_mult)
-    p50_adj = round(p50 * p50_mult)
-    p90_adj = round(p90 * p90_mult)
+    # Best next-video estimate: last5_avg (now age-corrected via velocity_30d_est),
+    # but cap at 2× p50 so a single viral outlier can't blow up the forecast.
+    if last5_avg > 0:
+        best_base = min(last5_avg, round(p50_per_vid * 2.0)) if p50_per_vid > 0 else last5_avg
+    else:
+        best_base = p50_per_vid
+
+    # LLM forecast multipliers — Claude returns values; clamp to sane range
+    # (Python already applies velocity trend; multipliers correct for additional LLM signals only)
+    p10_mult = max(0.5, min(1.5, adjustment.get("p10_multiplier", 1.0)))
+    p50_mult = max(0.7, min(1.4, adjustment.get("p50_multiplier", 1.0)))
+    p90_mult = max(0.8, min(2.0, adjustment.get("p90_multiplier", 1.0)))
+
+    # Forward velocity adjustment — dampen trend heavily.
+    # A +150% velocity trend does NOT mean the next 180 days will average +60% above baseline.
+    # Velocity trend is noisy (one viral video skews it). Dampen by 85%.
+    # Cap at ±20% max adjustment — no channel sustains extreme trend for 180 days.
+    trend_adj = 1.0 + (vel_trend_pct / 100) * 0.15
+    trend_adj = max(0.75, min(1.20, trend_adj))
 
     timeframes = {}
-    for days in [30, 90, 180]:
+    for days in [30, 90, 180, 365]:
         videos_in_period = max(1, round(days / cadence))
+
+        # P50: best_base × LLM multiplier × velocity trend
+        p50_proj = round(best_base * p50_mult * trend_adj * videos_in_period)
+        # P10/P90: apply historical spread ratios with LLM adjustment
+        p10_proj = round(p10_per_vid * p10_mult * trend_adj * videos_in_period)
+        p90_proj = round(p90_per_vid * p90_mult * trend_adj * videos_in_period)
+
+        # Sanity: ensure P10 <= P50 <= P90
+        p10_proj = min(p10_proj, p50_proj)
+        p90_proj = max(p90_proj, p50_proj)
+
         timeframes[f"{days}d"] = {
-            "p10": p10_adj * videos_in_period,
-            "p50": p50_adj * videos_in_period,
-            "p90": p90_adj * videos_in_period,
+            "p10": max(0, p10_proj),
+            "p50": max(0, p50_proj),
+            "p90": max(0, p90_proj),
+            "videos_count": videos_in_period,
         }
 
     return {
-        "base": {"p10": p10, "p50": p50, "p90": p90},
-        "adjusted": {"p10": p10_adj, "p50": p50_adj, "p90": p90_adj},
+        "base": {"p10": p10_per_vid, "p50": p50_per_vid, "p90": p90_per_vid, "last5_avg": last5_avg},
+        "adjusted": {
+            "p10": round(p10_per_vid * p10_mult),
+            "p50": round(best_base * p50_mult),
+            "p90": round(p90_per_vid * p90_mult),
+        },
+        "velocity": {
+            "recent_views_per_day": recent_vpd,
+            "older_views_per_day": older_vpd,
+            "trend_pct": vel_trend_pct,
+            "trend_multiplier_applied": round(trend_adj, 2),
+        },
         "timeframes": timeframes,
         "adjustment_reasoning": adjustment.get("reasoning"),
         "risk_flags": llm_result.get("risk_flags", []),
@@ -160,32 +278,45 @@ def _build_forecast(youtube_data: dict, llm_result: dict) -> dict:
 
 
 def _build_revenue_scenarios_180d(revenue_proxy: dict, forecast: dict) -> dict:
-    cpm = revenue_proxy.get("long_form", {}).get("adsense_cpm_usd", 2.5)
-    tf_180 = forecast.get("timeframes", {}).get("180d", {})
+    """Build revenue scenarios for all campaign terms: 90d (3mo), 180d (6mo), 365d (12mo)."""
+    rpm = revenue_proxy.get("effective_rpm_usd") or revenue_proxy.get("long_form", {}).get("adsense_cpm_usd", 1.5)
+    tf = forecast.get("timeframes", {})
 
     def est_revenue(views: int) -> float:
-        return round((views / 1000) * cpm, 2)
+        return round((views / 1000) * rpm, 2)
 
-    p10_views = tf_180.get("p10", 0)
-    p50_views = tf_180.get("p50", 0)
-    p90_views = tf_180.get("p90", 0)
+    def term_scenarios(period: str, desc_low: str, desc_base: str, desc_high: str) -> dict:
+        t = tf.get(period, {})
+        p10, p50, p90 = t.get("p10", 0), t.get("p50", 0), t.get("p90", 0)
+        return {
+            "low": {"views": p10, "revenue_usd": est_revenue(p10), "description": desc_low},
+            "base": {"views": p50, "revenue_usd": est_revenue(p50), "description": desc_base},
+            "high": {"views": p90, "revenue_usd": est_revenue(p90), "description": desc_high},
+        }
 
     return {
-        "low": {
-            "views": p10_views,
-            "adsense_revenue_usd": est_revenue(p10_views),
-            "description": "Assumes -30% below trend. Slowed uploads, algorithm shift, or topic fatigue.",
-        },
-        "base": {
-            "views": p50_views,
-            "adsense_revenue_usd": est_revenue(p50_views),
-            "description": "Trend-line forecast. Current cadence and engagement maintained.",
-        },
-        "high": {
-            "views": p90_views,
-            "adsense_revenue_usd": est_revenue(p90_views),
-            "description": "Viral breakout or new product launch collab. +50% above trend.",
-        },
+        "90d": term_scenarios(
+            "90d",
+            "Conservative: reduced cadence or algorithm dip",
+            "Expected: current cadence and engagement maintained",
+            "Optimistic: strong topic momentum or breakout video",
+        ),
+        "180d": term_scenarios(
+            "180d",
+            "Conservative: slight slowdown over 6 months",
+            "Expected: steady growth at current trajectory",
+            "Optimistic: viral growth or new series launch",
+        ),
+        "365d": term_scenarios(
+            "365d",
+            "Conservative: seasonal dips, some slowdown",
+            "Expected: sustained current trajectory over 12 months",
+            "Optimistic: channel inflection — new audience breakthrough",
+        ),
+        # Keep 180d at top-level for backward compat
+        "low": term_scenarios("180d", "", "", "")["low"],
+        "base": term_scenarios("180d", "", "", "")["base"],
+        "high": term_scenarios("180d", "", "", "")["high"],
     }
 
 

@@ -1,6 +1,8 @@
 """
 Transforms raw analysis data into the clean AI underwriting report format.
 """
+from __future__ import annotations
+
 from datetime import datetime, timezone
 
 
@@ -94,6 +96,8 @@ def _monthly_adsense_str(revenue_proxy: dict | None) -> str:
     return f"${avg:,.0f}"
 
 
+
+
 def build_report(
     youtube_data: dict | None,
     instagram_data: dict | None,
@@ -131,7 +135,10 @@ def build_report(
     total_views = ch.get("total_views", 0) or 0
     total_videos = ch.get("video_count", 0) or 0
     avg_views = metrics.get("avg_views", 0) or 0
-    growth_pct = metrics.get("growth_signal_pct", 0) or 0
+    # Use decay-corrected velocity trend — this is the accurate growth signal.
+    # growth_signal_pct (raw newest-half vs oldest-half of all 50 videos) is misleading
+    # for daily uploaders where recent videos are still young and have low raw view counts.
+    growth_pct = metrics.get("velocity_trend_pct", 0) or metrics.get("growth_signal_pct", 0) or 0
     cadence = metrics.get("upload_cadence_days") or 7
 
     views_30d = _views_30d(videos)
@@ -153,10 +160,10 @@ def build_report(
     tf_90 = tf.get("90d", {})
     tf_180 = tf.get("180d", {})
 
-    cpm = (rp.get("long_form") or {}).get("adsense_cpm_usd", 2.5)
+    rpm = rp.get("estimated_rpm_usd") or (rp.get("long_form") or {}).get("adsense_rpm_usd") or (rp.get("long_form") or {}).get("adsense_cpm_usd") or 1.5
 
     def rev_str(views: int) -> str:
-        return f"${round((views / 1000) * cpm):,}"
+        return f"${round((views / 1000) * rpm):,}"
 
     # --- Social signals: prefer live API data, fall back to Claude's knowledge ---
     ig_followers = ig.get("followers_count", 0) or 0
@@ -257,6 +264,7 @@ def build_report(
         "ai_underwriting_report": {
             "channel_name": ch.get("name", "Unknown"),
             "handle": ch.get("handle", ""),
+            "thumbnail_url": ch.get("thumbnail_url"),
             "niche": niche_label,
             "location": location,
             "subscribers": _fmt_number(subs),
@@ -280,6 +288,18 @@ def build_report(
                 "p50": _fmt_number(metrics.get("p50_views", 0)),
                 "p90": _fmt_number(metrics.get("p90_views", 0)),
             },
+            "recent_videos_preview": [
+                {
+                    "title": v.get("title", "Untitled"),
+                    "views": _fmt_number(v.get("view_count", 0) or 0),
+                    "days_ago": max(0, (
+                        datetime.now(timezone.utc).replace(tzinfo=None)
+                        - datetime.fromisoformat(v["published_at"].replace("Z", ""))
+                    ).days) if v.get("published_at") else 0,
+                    "thumbnail": v.get("thumbnail_url"),
+                }
+                for v in [x for x in videos if not x.get("is_short")][:5]
+            ],
             **({"notes": enriched["youtube_notes"]} if enriched.get("youtube_notes") else {}),
         },
         "social_signals": {
@@ -294,42 +314,47 @@ def build_report(
             "top_trending_topics": trending_topics,
             "momentum": trend_momentum,
         },
-        "view_forecast_millions_180_days": {
+        "view_forecast_millions": {
             "low_conservative": {
                 "30d": to_m(tf_30.get("p10", 0)),
                 "90d": to_m(tf_90.get("p10", 0)),
                 "180d": to_m(tf_180.get("p10", 0)),
-                "notes": "Assumes ~-20% below trend (algorithm shift, topic fatigue, or reduced cadence)",
+                "365d": to_m(tf.get("365d", {}).get("p10", 0)),
+                "notes": "Conservative (P10): reduced cadence, algorithm dip, or topic fatigue",
             },
             "base_expected": {
                 "30d": to_m(tf_30.get("p50", 0)),
                 "90d": to_m(tf_90.get("p50", 0)),
                 "180d": to_m(tf_180.get("p50", 0)),
-                "notes": "Trend-line forecast. Current cadence and engagement maintained.",
+                "365d": to_m(tf.get("365d", {}).get("p50", 0)),
+                "notes": "Base (P35): realistic central tendency — most uploads perform near this level",
             },
             "high_optimistic": {
                 "30d": to_m(tf_30.get("p90", 0)),
                 "90d": to_m(tf_90.get("p90", 0)),
                 "180d": to_m(tf_180.get("p90", 0)),
-                "notes": "Viral breakout or major collab — +50% above trend",
+                "365d": to_m(tf.get("365d", {}).get("p90", 0)),
+                "notes": "Optimistic (P75): strong momentum, good algorithm pickup, no major dips",
             },
         },
-        "revenue_scenarios_180_days_youtube_only": {
-            "low_conservative": {
-                "views": _fmt_number(tf_180.get("p10", 0)),
-                "estimated_adSense": rev_str(tf_180.get("p10", 0)),
-                "notes": "Pure YouTube AdSense only",
+        "revenue_scenarios_ypp": {
+            "90d": {
+                "low":  {"views": _fmt_number(tf_90.get("p10", 0)), "estimated_revenue": rev_str(tf_90.get("p10", 0))},
+                "base": {"views": _fmt_number(tf_90.get("p50", 0)), "estimated_revenue": rev_str(tf_90.get("p50", 0))},
+                "high": {"views": _fmt_number(tf_90.get("p90", 0)), "estimated_revenue": rev_str(tf_90.get("p90", 0))},
             },
-            "base_expected": {
-                "views": _fmt_number(tf_180.get("p50", 0)),
-                "estimated_adSense": rev_str(tf_180.get("p50", 0)),
-                "notes": "Pure YouTube AdSense only",
+            "180d": {
+                "low":  {"views": _fmt_number(tf_180.get("p10", 0)), "estimated_revenue": rev_str(tf_180.get("p10", 0))},
+                "base": {"views": _fmt_number(tf_180.get("p50", 0)), "estimated_revenue": rev_str(tf_180.get("p50", 0))},
+                "high": {"views": _fmt_number(tf_180.get("p90", 0)), "estimated_revenue": rev_str(tf_180.get("p90", 0))},
             },
-            "high_optimistic": {
-                "views": _fmt_number(tf_180.get("p90", 0)),
-                "estimated_adSense": rev_str(tf_180.get("p90", 0)),
-                "notes": "Pure YouTube AdSense only",
+            "365d": {
+                "low":  {"views": _fmt_number(tf.get("365d", {}).get("p10", 0)), "estimated_revenue": rev_str(tf.get("365d", {}).get("p10", 0))},
+                "base": {"views": _fmt_number(tf.get("365d", {}).get("p50", 0)), "estimated_revenue": rev_str(tf.get("365d", {}).get("p50", 0))},
+                "high": {"views": _fmt_number(tf.get("365d", {}).get("p90", 0)), "estimated_revenue": rev_str(tf.get("365d", {}).get("p90", 0))},
             },
+            "rpm_used": rpm,
+            "rpm_reasoning": rp.get("rpm_reasoning", ""),
         },
         "campaign_readiness": {
             "overall_score": f"{overall}/100",
@@ -344,7 +369,7 @@ def build_report(
         "ai_assessment_summary": {
             "strengths": bullish,
             "watch_factors": risk_flags,
-            "youtube_only_adSense_monthly": _monthly_adsense_str(rp),
+            "estimated_monthly_ypp_income": f"${round((tf_180.get('p50', 0) / 1000) * rpm / 6):,}",
             "confidence_score": confidence,
             "confidence_based_on": f"{data_points:,}+ data points",
             "narrative": narrative,

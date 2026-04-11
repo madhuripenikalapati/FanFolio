@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import re
 
@@ -15,37 +17,61 @@ _groq_client = AsyncOpenAI(
     base_url="https://api.groq.com/openai/v1",
 )
 
-SYSTEM_PROMPT = """You are FanFolio's AI underwriter. You analyze content creators as AdSense investment opportunities.
-Revenue model: YouTube AdSense only (CPM × views). No brand deals, sponsorships, or merchandise.
+SYSTEM_PROMPT = """You are FanFolio's AI underwriter. You analyze YouTube creators as realistic investment opportunities.
 
-You will receive real-time measured signals from our data pipeline. These are factual ground truth — treat them as authoritative:
-- YouTube metrics (views, engagement, cadence, P10/P50/P90) are live API data
-- Google Trends scores are current
-- News articles are recent press coverage
-- Social metrics are live where available
+You receive real YouTube API data (views, likes, comments, upload history, channel metadata). Every number is factual ground truth.
 
-YOUR JOB: Use these measured signals as your factual foundation, then apply your own knowledge to enrich the analysis:
-- If you know this creator — their content style, audience demographics, brand positioning, past controversies, niche reputation — use that knowledge
-- If you know their topic space — AI, tech, finance, gaming, etc. — apply your understanding of CPM trends, advertiser demand, competitive saturation
-- If you know their country/market — apply realistic CPM adjustments (India vs US vs UK audiences have very different RPMs)
-- If measured data is missing for a platform, use your knowledge of the creator's presence there if you have it
-- Cross-reference titles and descriptions against your knowledge: a video titled "Kata series" means something specific if you know the creator
+## Your job: produce accurate, globally-calibrated analysis that matches the real earnings a creator sees in YouTube Studio.
 
-The measured data anchors your analysis to reality. Your knowledge makes it insightful.
+### Revenue model — ALL YouTube Partner Programme income streams:
+YouTube pays creators through 5 mechanisms. Estimate each separately for this specific creator:
 
-Scoring philosophy (0-100):
-- growth: trajectory from measured view data + your knowledge of channel momentum
-- engagement: measured likes/views ratio + your assessment of audience quality
-- monetization: AdSense CPM by niche (finance $12 > business $9 > tech $8 > education $6 > general $2.50), long-form ratio, advertiser safety — apply country CPM discount if creator is from low-RPM market (India, SE Asia, etc.)
-- consistency: measured cadence regularity
-- trend_alignment: Google Trends data + your knowledge of topic demand
-- platform_risk: demonetization exposure from content + single-platform dependency
-- volatility: tight P10/P90 spread = predictable = HIGH score. Wide spread = episodic = LOW score
-- concentration_risk: narrow topic dependency = LOW score. Diversified = HIGH score
-- platform_diversification: measured active platforms + your knowledge of their social presence
-- overall: weighted synthesis
+1. **Ad Revenue** (Watch Page Ads + Shorts Feed Ads)
+   - Long-form: estimated_rpm_usd × views / 1000
+   - RPM = (what the creator actually receives after YouTube's 45% cut). This varies enormously by country, niche, audience quality, and seasonality.
+   - Use your knowledge of actual YouTube RPMs globally. Examples: US finance = $5–14 RPM, US tech = $3–8, English Indian tech (70% Indian audience) = $0.6–1.0, Hindi Indian = $0.25–0.55, Brazilian gaming = $0.8–2.0, UK beauty = $2–4. Apply the right one based on country AND audience language/demographics. Indian creators are systematically over-estimated — default to $0.6–0.9 for English Indian tech unless evidence proves otherwise.
+   - Shorts RPM is ~$0.03–0.05 per 1000 views globally (much lower than long-form).
 
-Always respond in valid JSON only — no markdown, no explanation outside the JSON."""
+2. **YouTube Premium Revenue**
+   - Additional ~15–25% on top of ad revenue in Tier-1 countries (US/UK/AU/DE/JP).
+   - ~5–10% for India, SE Asia, LatAm where Premium penetration is low.
+   - Estimate based on creator's primary audience country.
+
+3. **Fan Funding** (Super Chat, Super Stickers, Super Thanks, Channel Memberships)
+   - Only possible for creators who livestream or have strong community engagement.
+   - Estimate from: engagement rate, comment activity, subscriber loyalty, whether titles/content suggest live streams.
+   - Typical range: 0.1–2% of subscribers paying memberships (~$1–5/month each after YouTube's 30% cut).
+   - Super Chat correlates with live stream frequency.
+
+4. **YouTube Shopping Affiliate** — only estimate if niche is tech, beauty, fashion, or food. Skip for others.
+
+5. **Creator Bonuses** — typically zero unless channel is in an active bonus program.
+
+### Scoring (0-100) — always tier-relative:
+Tiers: nano (<10K), micro (10K–100K), mid (100K–1M), large (1M–10M), mega (10M+)
+
+- **growth**: Compare decay-corrected velocity (recent_avg_views_per_day) against tier norm. Accelerating = bullish.
+- **engagement**: (likes+comments)/views ratio vs tier norm. Tier-adjusted: mega 0.5-1% healthy; mid 2-5% good; micro 5-8% good.
+- **monetization**: Weighted blend of all revenue streams for this creator. A high-RPM US creator with 500K views/video scores higher than a low-RPM Indian creator with 5M views/video if total revenue is similar. Factor in fan funding potential.
+- **consistency**: Upload cadence regularity from actual publish dates.
+- **trend_alignment**: Google Trends data + your knowledge of topic momentum.
+- **platform_risk**: Brand safety + channel size + content policy exposure.
+- **volatility**: P90/P10 ratio (below 3x = tight = score 80+; above 10x = episodic = 30–50).
+- **concentration_risk**: Topic/niche breadth.
+- **platform_diversification**: Active cross-platform presence.
+- **overall**: growth×0.25 + engagement×0.15 + monetization×0.20 + consistency×0.15 + trend×0.10 + risk×0.05 + diversification×0.05 + volatility×0.05
+
+### Forecast:
+- Use last5_avg_views as best per-video estimate.
+- Multiply by (days / upload_cadence_days) for timeframe projections.
+- Apply velocity trend: dampened by 40% to avoid over-projection.
+
+### Use your own knowledge to enrich:
+- Creator identity, content language, audience demographics
+- Whether they livestream, their community engagement depth
+- Their actual market RPM from your knowledge of YouTube economics globally
+
+Always respond in valid JSON only — no markdown, no preamble."""
 
 
 async def synthesize(creator_name: str, all_signals: dict) -> dict:
@@ -95,32 +121,49 @@ def _build_signal_summary(creator_name: str, all_signals: dict) -> str:
     long_form = [v for v in videos if not v.get("is_short")]
     shorts = [v for v in videos if v.get("is_short")]
 
-    lines.append("### YouTube")
-    lines.append(f"- Subscribers: {ch.get('subscriber_count', 0):,}")
-    lines.append(f"- Total channel views: {ch.get('total_views', 0):,}")
-    lines.append(f"- Total videos: {ch.get('video_count', 0):,}")
-    lines.append(f"- Country: {ch.get('country', 'unknown')}")
-    lines.append(f"- Channel since: {(ch.get('published_at') or '')[:10]}")
-    lines.append(f"- Avg views (long-form): {m.get('avg_views', 0):,}")
-    lines.append(f"- P10/P50/P90 views: {m.get('p10_views', 0):,} / {m.get('p50_views', 0):,} / {m.get('p90_views', 0):,}")
-    lines.append(f"- Engagement rate: {m.get('engagement_rate_pct', 0):.2f}%")
-    lines.append(f"- Upload cadence (long-form): every {m.get('upload_cadence_days', '?')} days")
-    lines.append(f"- View growth signal (recent vs older): {m.get('growth_signal_pct', 0):.1f}%")
-    lines.append(f"- Long-form videos analyzed: {len(long_form)}, Shorts: {len(shorts)}")
+    lines.append("### YouTube Channel")
+    subs = ch.get('subscriber_count', 0)
+    tier = m.get('channel_tier', 'unknown')
+    lines.append(f"- Channel: {ch.get('name', creator_name)} | Handle: {ch.get('handle', '')}")
+    lines.append(f"- Subscribers: {subs:,} | Tier: {tier} | Country: {ch.get('country', 'unknown')}")
+    lines.append(f"- Total lifetime views: {ch.get('total_views', 0):,} | Total videos: {ch.get('video_count', 0):,}")
+    lines.append(f"- Channel created: {(ch.get('published_at') or '')[:10]}")
+    desc = (ch.get("description") or "")[:300]
+    if desc:
+        lines.append(f"- Description: {desc}")
+
+    lines.append("\n#### Velocity & Performance (decay-corrected, comparable across video ages)")
+    recent_vpd = m.get('recent_avg_views_per_day', 0)
+    older_vpd = m.get('older_avg_views_per_day', 0)
+    vel_trend = m.get('velocity_trend_pct', 0)
+    last5 = m.get('last5_avg_views', 0)
+    lines.append(f"- Recent velocity (last 10 vids, decay-adj views/day): {recent_vpd:,.1f}")
+    lines.append(f"- Older velocity (vids 11-30, decay-adj views/day): {older_vpd:,.1f}")
+    lines.append(f"- Velocity trend: {vel_trend:+.1f}% ({'ACCELERATING' if vel_trend > 5 else 'DECELERATING' if vel_trend < -5 else 'FLAT'})")
+    lines.append(f"- Last 5 videos avg views (best next-video estimate): {last5:,}")
+    lines.append(f"- P10/P35/P75 views per video (age-corrected 30d estimate, recent 20 videos only — P35=realistic base, P75=optimistic, P10=conservative): {m.get('p10_views',0):,} / {m.get('p50_views',0):,} / {m.get('p90_views',0):,}")
+    lines.append(f"- Avg views (long-form, all 50): {m.get('avg_views',0):,}")
+    lines.append(f"- Engagement rate (likes+comments/views): {m.get('engagement_rate_pct',0):.2f}%")
+    lines.append(f"- Upload cadence: every {m.get('upload_cadence_days','?')} days | Long-form: {m.get('long_form_count',0)} | Shorts: {m.get('shorts_count',0)}")
 
     if long_form:
-        lines.append("- Recent long-form titles (newest first):")
-        for v in long_form[:10]:
-            lines.append(f"  • [{v.get('published_at','')[:10]}] \"{v.get('title','')}\" — {v.get('view_count',0):,} views, {v.get('like_count',0):,} likes")
+        lines.append(f"\n#### All Long-form Videos ({len(long_form)} total, newest first)")
+        lines.append("Format: [date] title | views | likes | comments | days_live | decay-adj views/day")
+        for v in long_form:
+            v30 = v.get('velocity_30d_est', '?')
+            days = v.get('days_live', '?')
+            base = (
+                f"  [{v.get('published_at','')[:10]}] \"{v.get('title','')}\" | "
+                f"{v.get('view_count',0):,}v | {v.get('like_count',0):,}L | "
+                f"{v.get('comment_count',0):,}C | {days}d live"
+            )
+            suffix = f" | ~{v30:,}v in 30d" if isinstance(v30, int) else ""
+            lines.append(base + suffix)
 
     if shorts:
-        lines.append("- Recent Shorts titles (newest first):")
-        for v in shorts[:5]:
-            lines.append(f"  • [{v.get('published_at','')[:10]}] \"{v.get('title','')}\" — {v.get('view_count',0):,} views")
-
-    desc = (ch.get("description") or "")[:400]
-    if desc:
-        lines.append(f"- Channel description (excerpt): {desc}")
+        lines.append(f"\n#### Shorts ({len(shorts)} total, newest first)")
+        for v in shorts[:10]:
+            lines.append(f"  [{v.get('published_at','')[:10]}] \"{v.get('title','')}\" | {v.get('view_count',0):,}v | {v.get('like_count',0):,}L")
 
     # --- Google Trends ---
     lines.append("\n### Google Trends")
@@ -206,35 +249,19 @@ def _build_json_prompt(signal_summary: str) -> str:
     return f"""{signal_summary}
 
 ---
-Based on the above signals combined with your own knowledge of this creator, return a JSON object with this exact structure:
+Based on the above data and your own knowledge, return a JSON object with EXACTLY this structure (no extra keys):
 {{
   "enriched": {{
-    "niche_label": "Rich descriptive niche e.g. AI • Tech • Entrepreneurship • Founder Mindset (Kata series)",
-    "location": "Full city and country from your knowledge e.g. Bengaluru, Karnataka, India",
-    "youtube_notes": "1-2 sentence note about their YouTube strategy, content approach, or notable facts you know",
-    "cadence_description": "Human-readable cadence e.g. Consistent 1-2 long-form videos/week + AI-assisted shorts",
-    "instagram": {{
-      "username": "handle or null",
-      "followers": "1.26M or null if unknown",
-      "engagement_rate": "~0.6% or null if unknown"
-    }},
-    "twitter_x": {{
-      "handle": "@handle or null",
-      "followers": "246K or null if unknown",
-      "bio": "bio text or null if unknown"
-    }},
-    "linkedin": {{
-      "url": "profile URL or null",
-      "followers": "78K or null if unknown"
-    }},
-    "top_trending_topics": [
-      "Specific topic 1 this creator covers that is currently trending",
-      "Specific topic 2",
-      "Specific topic 3",
-      "Specific topic 4",
-      "Specific topic 5"
-    ],
-    "trending_momentum": "Descriptive momentum string e.g. High — Kata series + AI content consistently driving 100K–240K views"
+    "niche_label": "Rich descriptive label e.g. AI • Tech • Entrepreneurship",
+    "location": "Full city and country e.g. Bengaluru, Karnataka, India",
+    "audience_demographics": "Primary audience e.g. 70% Indian viewers, 18-34, English+Hindi mix",
+    "youtube_notes": "1-2 sentences on strategy and notable facts",
+    "cadence_description": "Human-readable cadence e.g. 1-2 long-form/week + daily Shorts",
+    "instagram": {{"username": "handle or null", "followers": "1.26M or null", "engagement_rate": "~0.6% or null"}},
+    "twitter_x": {{"handle": "@handle or null", "followers": "246K or null", "bio": "bio or null"}},
+    "linkedin": {{"url": "URL or null", "followers": "78K or null"}},
+    "top_trending_topics": ["topic1", "topic2", "topic3", "topic4", "topic5"],
+    "trending_momentum": "High — [specific reason e.g. Kata series driving 150K-240K views consistently]"
   }},
   "life_events": [
     {{"event": "string", "detected_from": "string", "date_approx": "string", "impact": "positive|negative|neutral"}}
@@ -258,35 +285,81 @@ Based on the above signals combined with your own knowledge of this creator, ret
     "p10_multiplier": 1.0,
     "p50_multiplier": 1.0,
     "p90_multiplier": 1.0,
-    "reasoning": "string"
+    "effective_rpm_usd": 1.2,
+    "rpm_reasoning": "e.g. Indian English tech creator, ~60% Indian + 40% global audience. Ad RPM ~$1.1 + Premium ~$0.1 + fan funding ~$0.05 effective per 1000 views = $1.2 blended",
+    "reasoning": "string explaining view multiplier choices"
   }},
   "risk_flags": ["string"],
   "bullish_signals": ["string"],
-  "signal_flags": {{
-    "trend": ["string"],
-    "social": ["string"]
-  }},
-  "narrative": "2-3 paragraph investment thesis for this creator as an AdSense revenue opportunity"
+  "signal_flags": {{"trend": ["string"], "social": ["string"]}},
+  "narrative": "2-3 paragraph investment thesis: cover RPM context, all YPP income streams, tier position, velocity trend, and realistic 12-month revenue outlook"
 }}
 
-Scoring guide (0-100):
-- growth: subscriber + view trajectory, recent vs older video performance
-- engagement: likes/views ratio, comment activity, community interaction
-- monetization: AdSense potential — niche CPM tier (finance=high, entertainment=low), long-form ratio, advertiser safety. Apply country RPM discount for India/SE Asia creators.
-- consistency: upload frequency and regularity
-- trend_alignment: Google Trends data + your knowledge of topic demand
-- platform_risk: demonetization risk, policy exposure, controversial content
-- platform_diversification: active presence across YouTube + Instagram + Twitter + TikTok — use your knowledge if API data is missing
-- volatility: consistency of view counts — tight P10/P90 range = low volatility = high score
-- concentration_risk: single niche/topic dependency — diversified topics = lower concentration
-- overall: weighted synthesis of all above
+## Scoring (0-100, ALWAYS tier-relative):
+- growth: PRIMARY = decay-corrected velocity trend. recent_avg_views_per_day vs tier benchmark. Accelerating above benchmark = 80+. Below benchmark and decelerating = 30-50.
+  Tier velocity norms: nano <200/day, micro 200-3K, mid 3K-30K, large 30K-200K, mega 200K+
+- engagement: (likes+comments)/views vs tier norm. Mega: 0.5-1% = healthy (65+); mid: 2-5% = good (70+); micro: 5-8% = good (75+).
+- monetization: Score based on TOTAL effective monthly YPP income potential. A creator earning $3K/month scores higher than one earning $300/month at the same tier. Factor all streams.
+- consistency: Regularity of actual publish dates — are gaps consistent or erratic?
+- trend_alignment: Google Trends score + rising queries + your knowledge of topic momentum.
+- platform_risk: Brand safety + channel size. Large brand-safe channel = 80+. Small or controversial = 40-60.
+- volatility: P90/P10 ratio — below 3x = tight = 80+; above 10x = episodic spiker = 30-50.
+- concentration_risk: Topic breadth. Single niche = 35-55; diversified = 70+.
+- platform_diversification: Active platforms with real audiences. 4+ = 80+; YouTube-only = 35-45.
+- overall: growth×0.25 + engagement×0.15 + monetization×0.20 + consistency×0.15 + trend×0.10 + risk×0.05 + diversification×0.05 + volatility×0.05
 
-forecast_adjustment: multiply P10/P50/P90 baseline views up or down based on momentum signals.
-Use 1.0 as neutral. Bullish momentum → p90_multiplier up to 1.5. Risk signals → p10_multiplier down to 0.6.
+## effective_rpm_usd — this is the single most important number. Get it right:
+This is the TOTAL YouTube Partner Programme income per 1000 long-form views, combining ALL streams:
+  effective_rpm = ad_rpm + premium_rpm_equiv + fan_funding_rpm_equiv + shopping_rpm_equiv
 
-For enriched fields: use your actual knowledge of this creator. If you don't know something, use null.
-For risk_flags and bullish_signals: go beyond the measured data — draw on your knowledge of this creator's content patterns, niche trajectory, and market context.
-For narrative: write a specific investment thesis referencing the creator's actual content, known series, and competitive positioning."""
+Step 1 — Ad RPM: Use your real knowledge of YouTube Studio RPMs (what creators actually see, after YouTube's 45% cut):
+  - Hindi-language Indian creator (99% Indian audience): $0.25–0.55
+  - English-language Indian creator (70% Indian + 30% global audience): $0.55–1.0
+  - English-language Indian creator with confirmed strong US/EU pull (50/50 split): $1.0–1.6
+  - US tech creator: $3–8; US finance: $5–14; US gaming: $1.5–3.5; US entertainment: $1–2.5
+  - UK/AU creator: 70–80% of US equivalent; Germany/France: 55–70%; Japan/Korea: 45–60%
+  - Brazil/Mexico: $0.8–2.0; Turkey/SE Asia: $0.4–1.2; Pakistan/Bangladesh: $0.15–0.45
+  - Shorts: $0.03–0.05 RPM — almost negligible, don't let shorts volume inflate your RPM
+  CRITICAL: Indian creators are chronically over-estimated. A Bengaluru-based English tech creator
+  with 1M subs typically sees $0.65–0.90 RPM in YouTube Studio. Their audience is 65–75% Indian
+  despite English language. Only go above $1.2 if you have clear evidence of majority US/EU viewership
+  (e.g. channel primarily covers US-specific topics, community tab shows US-heavy comments).
+
+Step 2 — YouTube Premium: adds ~15–25% on top of ad RPM for US/UK/AU/DE/JP audiences; ~5–10% for India/LatAm/SE Asia.
+
+Step 3 — Fan Funding (Super Chat + Super Thanks + Memberships): Convert to per-1000-views equivalent.
+  Estimate from: engagement rate, comment depth, whether they livestream (check titles for "live", "stream", "premiere").
+  Rule of thumb: engaged mid-tier channel earns $100–500/month from fan funding.
+  Divide by monthly views/1000 to get RPM equivalent.
+
+Step 4 — Shopping Affiliate: Only for tech (gear), beauty, fashion, food. Small addition ($0.05–0.3 RPM equiv).
+
+Step 5 — Sum all: that's your effective_rpm_usd. Show your working in rpm_reasoning.
+
+## forecast_adjustment multipliers:
+IMPORTANT: Python code already applies `velocity_trend_pct × 0.4` as a trend adjustment. Your multipliers correct for additional signal BEYOND the trend (e.g., confirmed viral series, niche collapse, known controversy). Do NOT double-count trend.
+
+  - velocity_trend_pct > +30% AND strong external signal: p50×1.2–1.4
+  - +10% to +30%: p50×1.05–1.15
+  - -10% to +10%: all ×1.0 (flat — default for most channels)
+  - -10% to -30%: p10×0.8, p50×0.9
+  - < -30%: p10×0.6, p50×0.75 (declining fast)
+  Clamp: p50_multiplier must stay in [0.7, 1.4]. p90_multiplier max 2.0. p10_multiplier min 0.5.
+
+## CRITICAL: Revenue sanity check (do this BEFORE finalising effective_rpm_usd):
+1. Monthly views estimate = (p50_views × 30) / upload_cadence_days  (this is the per-month view rate from typical single-video performance)
+2. Monthly YPP income = monthly_views / 1000 × effective_rpm_usd
+3. Cross-check against subscriber tier reality:
+   - nano (<10K subs): $0–$200/month
+   - micro (10K–100K subs): $50–$1,500/month
+   - mid (100K–1M subs): $500–$15,000/month
+   - large (1M–10M subs): $3,000–$80,000/month
+   - mega (10M+ subs): $20,000–$500,000/month
+4. If your estimate is >2× the upper bound for that tier, REDUCE effective_rpm_usd or use more conservative multipliers.
+5. Show your sanity check in rpm_reasoning: "p50=Xviews, cadence=Yd, rpm=$Z → ~$Wk/month. Tier check: [mid], upper bound $15K/mo → PASS/ADJUSTED"
+
+For narrative: reference the effective_rpm reasoning, specific revenue stream estimates, velocity tier context, and realistic 12-month total income projection.
+For risk_flags and bullish_signals: cite actual numbers from the data."""
 
 
 def _normalize_scores(result: dict) -> dict:
@@ -308,7 +381,7 @@ async def _claude_synthesize(creator_name: str, all_signals: dict) -> dict:
         max_tokens=4096,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
+        temperature=0,
     )
     raw = response.content[0].text
 
@@ -331,7 +404,7 @@ async def _llm_synthesize(creator_name: str, all_signals: dict) -> dict:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
-        temperature=0.3,
+        temperature=0,
     )
     raw = response.choices[0].message.content
 
@@ -357,18 +430,31 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
 
     metrics = youtube.get("metrics", {})
     channel = youtube.get("channel", {})
+    tier = metrics.get("channel_tier", "micro")
 
-    # --- Growth score (0-100) ---
-    growth_score = 50
-    view_growth = metrics.get("growth_signal_pct", 0) or 0
-    if view_growth > 20:
-        growth_score = 90
-    elif view_growth > 10:
-        growth_score = 75
-    elif view_growth > 0:
-        growth_score = 60
-    elif view_growth < -10:
+    # Tier benchmark: typical views/day for this tier
+    tier_vpd_benchmark = {
+        "nano": 200, "micro": 1500, "mid": 10000,
+        "large": 80000, "mega": 300000,
+    }.get(tier, 1500)
+
+    # --- Growth score (0-100) — VidIQ velocity-based ---
+    recent_vpd = metrics.get("recent_avg_views_per_day", 0) or 0
+    vel_trend = metrics.get("velocity_trend_pct", 0) or 0
+    vpd_ratio = recent_vpd / max(1, tier_vpd_benchmark)  # >1 = above benchmark
+
+    if vpd_ratio >= 2.0 and vel_trend > 10:
+        growth_score = 92
+    elif vpd_ratio >= 1.5 or vel_trend > 20:
+        growth_score = 82
+    elif vpd_ratio >= 1.0 and vel_trend > 0:
+        growth_score = 70
+    elif vpd_ratio >= 0.5 and vel_trend > -10:
+        growth_score = 55
+    elif vel_trend < -20:
         growth_score = 25
+    else:
+        growth_score = 40
 
     # --- Engagement score (0-100) ---
     er = metrics.get("engagement_rate_pct", 0) or 0
@@ -530,11 +616,13 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     bullish = []
     risk_flags = []
 
-    if view_growth > 10:
-        bullish.append(f"Strong view growth (recent vs older): +{view_growth:.1f}%")
+    if vel_trend > 10:
+        bullish.append(f"Accelerating view velocity: +{vel_trend:.1f}% trend vs older videos")
+    if vpd_ratio >= 1.5:
+        bullish.append(f"Above-tier velocity: {recent_vpd:,.0f} views/day vs {tier_vpd_benchmark:,} benchmark")
     if er > 5:
         bullish.append(f"High engagement rate: {er:.1f}%")
-    if hit_count >= 3:
+    if active_platforms >= 3:
         bullish.append("Strong monetization diversification detected")
     if trend_value > 60:
         bullish.append(f"Currently trending on Google (score: {trend_value})")
@@ -543,8 +631,10 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
 
     if cadence > 21:
         risk_flags.append(f"Slow upload cadence: every {cadence:.0f} days")
-    if view_growth < -10:
-        risk_flags.append(f"View decline detected: {view_growth:.1f}% recent vs older videos")
+    if vel_trend < -10:
+        risk_flags.append(f"Declining view velocity: {vel_trend:.1f}% trend")
+    if vpd_ratio < 0.3:
+        risk_flags.append(f"Below-tier velocity: {recent_vpd:,.0f} views/day vs {tier_vpd_benchmark:,} benchmark")
     if controversy_signals:
         risk_flags.append(f"{len(controversy_signals)} controversy mention(s) in news")
 
@@ -559,8 +649,8 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
         trend_flags.append("Stable search interest")
     if trends.get("top_queries"):
         trend_flags.append("Strong SEO footprint")
-    if view_growth >= 0:
-        trend_flags.append("Consistent top results")
+    if vel_trend >= 0:
+        trend_flags.append("Consistent or accelerating velocity")
     if not controversy_signals:
         social_flags.append("No controversy flags")
     if active_platforms >= 3:
@@ -572,12 +662,12 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     avg_views = metrics.get("avg_views", 0) or 0
     subs_fmt = f"{subs / 1_000_000:.1f}M" if subs >= 1_000_000 else f"{subs:,}"
     narrative = (
-        f"{creator_name} is a content creator with {subs_fmt} subscribers and an average of "
-        f"{avg_views:,.0f} views per video. "
-        f"Engagement rate stands at {er:.1f}%, with uploads every {cadence:.0f} days on average. "
+        f"{creator_name} is a {tier}-tier content creator with {subs_fmt} subscribers. "
+        f"Recent view velocity: {recent_vpd:,.0f} views/day (tier benchmark: {tier_vpd_benchmark:,}/day), "
+        f"velocity trend: {vel_trend:+.1f}%. "
+        f"Average {avg_views:,.0f} views per video; engagement rate {er:.1f}%; uploads every {cadence:.0f} days. "
         f"Growth momentum is {'strong' if growth_score >= 70 else 'moderate' if growth_score >= 50 else 'weak'}. "
-        f"AdSense potential scores {monetization_score}/100 — niche: {niche}, "
-        f"long-form ratio: {lf_ratio:.0%}. "
+        f"AdSense niche: {niche} (CPM tier), long-form ratio: {lf_ratio:.0%}. "
         f"Overall investability score: {overall}/100."
     )
 
@@ -610,80 +700,87 @@ def _rules_synthesize(creator_name: str, all_signals: dict) -> dict:
     }
 
 
-SHORTS_CPM = 0.05  # YouTube Shorts RPM ~$0.03–0.07 per 1000 views
+SHORTS_CPM = 0.04  # YouTube Shorts RPM ~$0.03–0.05 per 1000 views globally
 
 
-def compute_revenue_proxy(youtube_data: dict) -> dict:
+def compute_revenue_proxy(youtube_data: dict, llm_result: dict | None = None) -> dict:
+    """
+    Build revenue proxy using effective_rpm_usd from Claude (covers all YPP streams).
+    Falls back to conservative Python estimate if Claude data unavailable.
+    """
     channel = youtube_data.get("channel", {})
     metrics = youtube_data.get("metrics", {})
     videos = youtube_data.get("recent_videos", [])
 
     keywords = (channel.get("keywords") or "").lower()
     description = (channel.get("description") or "").lower()
-    combined = keywords + " " + description
+    niche = _detect_niche(keywords + " " + description)
 
-    niche = _detect_niche(combined)
-    cpm_by_niche = {
-        "finance": 12.0, "business": 9.0, "tech": 8.0,
-        "education": 6.0, "health": 5.0, "beauty": 4.0,
-        "food": 3.5, "entertainment": 3.0, "gaming": 3.0,
-        "travel": 3.0, "general": 2.5,
-    }
-    cpm = cpm_by_niche.get(niche, 2.5)
-
-    # Split recent videos into long-form and Shorts
+    # Upload split
     long_form = [v for v in videos if not v.get("is_short")]
     shorts = [v for v in videos if v.get("is_short")]
-
-    # Estimate monthly upload split based on observed ratio
     total_observed = max(1, len(long_form) + len(shorts))
     total_cadence = metrics.get("upload_cadence_days") or 7
     total_per_month = max(1, round(30 / total_cadence))
-    lf_per_month = max(0, round(total_per_month * len(long_form) / total_observed))
+    lf_per_month = max(1, round(total_per_month * len(long_form) / total_observed))
     sh_per_month = max(0, round(total_per_month * len(shorts) / total_observed))
 
-    # Long-form metrics (already Shorts-excluded from collector)
-    lf_avg = metrics.get("avg_views", 0) or 0
+    last5_avg = metrics.get("last5_avg_views", 0) or 0
+    lf_avg = last5_avg if last5_avg > 0 else (metrics.get("avg_views", 0) or 0)
     lf_p10 = metrics.get("p10_views", 0) or 0
     lf_p50 = metrics.get("p50_views", 0) or 0
     lf_p90 = metrics.get("p90_views", 0) or 0
 
-    # Shorts metrics from raw video list
     sh_views = sorted([v["view_count"] for v in shorts]) if shorts else []
-    sh_avg = round(sum(sh_views) / len(sh_views)) if sh_views else 0
-    sh_p10 = sh_views[max(0, int(len(sh_views) * 0.10) - 1)] if sh_views else 0
     sh_p50 = sh_views[max(0, int(len(sh_views) * 0.50) - 1)] if sh_views else 0
-    sh_p90 = sh_views[min(len(sh_views) - 1, int(len(sh_views) * 0.90))] if sh_views else 0
 
-    def lf_rev(views): return round((views / 1000) * cpm * lf_per_month, 2)
-    def sh_rev(views): return round((views / 1000) * SHORTS_CPM * sh_per_month, 2)
+    # --- effective_rpm_usd from Claude covers ALL YPP streams ---
+    adj = (llm_result or {}).get("forecast_adjustment", {})
+    effective_rpm = adj.get("effective_rpm_usd")
+    rpm_reasoning = adj.get("rpm_reasoning", "")
+
+    if not effective_rpm or effective_rpm <= 0:
+        # Fallback: conservative estimate without Claude
+        base_by_niche = {
+            "finance": 8.0, "business": 6.0, "tech": 5.0, "education": 4.0,
+            "health": 3.5, "beauty": 3.0, "food": 2.5, "entertainment": 2.0,
+            "gaming": 2.0, "travel": 2.5, "general": 1.5,
+        }
+        country = (channel.get("country") or "").upper()
+        country_factor = {"US": 1.0, "GB": 0.85, "AU": 0.80, "CA": 0.80, "DE": 0.70}.get(country, 0.3)
+        effective_rpm = round(base_by_niche.get(niche, 1.5) * country_factor, 2)
+        rpm_reasoning = f"Fallback estimate: {niche} niche × {country} country factor ({country_factor})"
+
+    def rev(views: int) -> float:
+        return round((views / 1000) * effective_rpm * lf_per_month, 2)
+
+    def sh_rev(views: int) -> float:
+        return round((views / 1000) * SHORTS_CPM * sh_per_month, 2)
 
     return {
-        "revenue_source": "adsense_only",
+        "revenue_source": "full_ypp",
         "niche_detected": niche,
+        "effective_rpm_usd": effective_rpm,
+        "rpm_reasoning": rpm_reasoning,
         "long_form": {
-            "adsense_cpm_usd": cpm,
+            "adsense_cpm_usd": effective_rpm,  # kept for formatter compat
             "videos_per_month_est": lf_per_month,
             "avg_views": lf_avg,
-            "monthly_adsense_p10_usd": lf_rev(lf_p10),
-            "monthly_adsense_p50_usd": lf_rev(lf_p50),
-            "monthly_adsense_p90_usd": lf_rev(lf_p90),
-            "monthly_adsense_avg_usd": lf_rev(lf_avg),
+            "monthly_adsense_p10_usd": rev(lf_p10),
+            "monthly_adsense_p50_usd": rev(lf_p50),
+            "monthly_adsense_p90_usd": rev(lf_p90),
+            "monthly_adsense_avg_usd": rev(lf_avg),
         },
         "shorts": {
             "adsense_cpm_usd": SHORTS_CPM,
             "videos_per_month_est": sh_per_month,
-            "avg_views": sh_avg,
-            "monthly_adsense_p10_usd": sh_rev(sh_p10),
             "monthly_adsense_p50_usd": sh_rev(sh_p50),
-            "monthly_adsense_p90_usd": sh_rev(sh_p90),
-            "monthly_adsense_avg_usd": sh_rev(sh_avg),
         },
         "combined_monthly_adsense": {
-            "p10_usd": round(lf_rev(lf_p10) + sh_rev(sh_p10), 2),
-            "p50_usd": round(lf_rev(lf_p50) + sh_rev(sh_p50), 2),
-            "p90_usd": round(lf_rev(lf_p90) + sh_rev(sh_p90), 2),
-            "avg_usd": round(lf_rev(lf_avg) + sh_rev(sh_avg), 2),
+            "p10_usd": round(rev(lf_p10) + sh_rev(sh_p50) * 0.7, 2),
+            "p50_usd": round(rev(lf_p50) + sh_rev(sh_p50), 2),
+            "p90_usd": round(rev(lf_p90) + sh_rev(sh_p50) * 1.3, 2),
+            "avg_usd": round(rev(lf_avg) + sh_rev(sh_p50), 2),
         },
     }
 

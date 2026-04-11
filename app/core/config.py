@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # AI (Anthropic Claude - primary)
     anthropic_api_key: str = ""
-    claude_model: str = "claude-sonnet-4-6"
+    claude_model: str = "claude-opus-4-6"
 
     class Config:
         env_file = ".env"
