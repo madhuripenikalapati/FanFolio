@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+from sqlalchemy import select
+
 from app.db.session import AsyncSessionLocal
 from app.models.analysis import AnalysisStatus, CreatorAnalysis
 from app.models.creator import Creator
+from app.models.genre import Genre
 from app.services import llm
 from app.services.collectors import apify, google_trends, instagram, news, youtube
 
@@ -116,13 +119,20 @@ async def run_analysis(
                 yt_metrics = youtube_data.get("metrics", {})
                 yt_channel = youtube_data.get("channel", {})
                 growth_pct = yt_metrics.get("velocity_trend_pct", 0) or yt_metrics.get("growth_signal_pct", 0) or 0
-                creator.genres = _genres_for_niche(niche_raw)
+                genres = _genres_for_niche(niche_raw)
+                creator.genres = genres
                 creator.niche = niche_raw
                 creator.ai_score = ai_score
                 creator.risk_level = _risk_level(ai_score)
                 creator.subscribers_str = _fmt_num(yt_channel.get("subscriber_count", 0))
                 creator.avg_views_str = f"~{_fmt_num(yt_metrics.get('avg_views', 0))}"
                 creator.growth_rate_str = f"+{growth_pct:.0f}%" if growth_pct >= 0 else f"{growth_pct:.0f}%"
+
+                # Upsert any new genres into the Genre table
+                for genre_name in genres:
+                    exists = await db.execute(select(Genre).where(Genre.name == genre_name))
+                    if not exists.scalar_one_or_none():
+                        db.add(Genre(name=genre_name))
 
             await db.commit()
 
