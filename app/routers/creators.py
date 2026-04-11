@@ -31,7 +31,14 @@ async def analyze_creator(
     creator_id = uuid.uuid4()
     analysis_id = uuid.uuid4()
 
-    creator = Creator(id=creator_id)
+    creator = Creator(
+        id=creator_id,
+        youtube_url=request.channel_input,
+        instagram_username=request.instagram_username,
+        twitter_handle=request.twitter_handle,
+        tiktok_handle=request.tiktok_handle,
+        linkedin_url=request.linkedin_url,
+    )
     db.add(creator)
 
     analysis = CreatorAnalysis(
@@ -60,6 +67,25 @@ async def analyze_creator(
             "analysis_id": str(analysis_id),
             "creator_id": str(creator_id),
             "status": "pending",
+        },
+    }
+
+
+@router.get("/{creator_id}/form")
+async def get_creator_form(creator_id: str, db: AsyncSession = Depends(get_db)):
+    """Return the onboarding form fields for a creator (for pre-population on re-run)."""
+    creator = await db.get(Creator, uuid.UUID(creator_id))
+    if not creator:
+        raise HTTPException(status_code=404, detail="Creator not found")
+    return {
+        "status": "success",
+        "message": "Creator form data fetched",
+        "data": {
+            "youtube_url": creator.youtube_url,
+            "instagram_username": creator.instagram_username,
+            "twitter_handle": creator.twitter_handle,
+            "tiktok_handle": creator.tiktok_handle,
+            "linkedin_url": creator.linkedin_url,
         },
     }
 

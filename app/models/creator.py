@@ -13,6 +13,12 @@ class Creator(Base):
     name = Column(String, nullable=True)
     handle = Column(String, nullable=True)
     thumbnail_url = Column(Text, nullable=True)
+    # Onboarding inputs — persisted so the form can be pre-populated on re-run
+    youtube_url = Column(String, nullable=True)
+    instagram_username = Column(String, nullable=True)
+    twitter_handle = Column(String, nullable=True)
+    tiktok_handle = Column(String, nullable=True)
+    linkedin_url = Column(String, nullable=True)
     # Enriched from analysis — used by marketplace
     genres = Column(JSON, nullable=True)          # e.g. ["Tech", "AI", "Software"]
     niche = Column(String, nullable=True)         # e.g. "tech"
