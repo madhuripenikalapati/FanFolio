@@ -292,14 +292,14 @@ Based on the above data and your own knowledge, return a JSON object with EXACTL
   "risk_flags": ["string"],
   "bullish_signals": ["string"],
   "signal_flags": {{"trend": ["string"], "social": ["string"]}},
-  "narrative": "2-3 paragraph investment thesis: cover RPM context, all YPP income streams, tier position, velocity trend, and realistic 12-month revenue outlook"
+  "narrative": "2-3 paragraph investment thesis: cover RPM context, all AdSense income streams, tier position, velocity trend, and realistic 12-month revenue outlook"
 }}
 
 ## Scoring (0-100, ALWAYS tier-relative):
 - growth: PRIMARY = decay-corrected velocity trend. recent_avg_views_per_day vs tier benchmark. Accelerating above benchmark = 80+. Below benchmark and decelerating = 30-50.
   Tier velocity norms: nano <200/day, micro 200-3K, mid 3K-30K, large 30K-200K, mega 200K+
 - engagement: (likes+comments)/views vs tier norm. Mega: 0.5-1% = healthy (65+); mid: 2-5% = good (70+); micro: 5-8% = good (75+).
-- monetization: Score based on TOTAL effective monthly YPP income potential. A creator earning $3K/month scores higher than one earning $300/month at the same tier. Factor all streams.
+- monetization: Score based on TOTAL effective monthly AdSense income potential. A creator earning $3K/month scores higher than one earning $300/month at the same tier. Factor all streams.
 - consistency: Regularity of actual publish dates — are gaps consistent or erratic?
 - trend_alignment: Google Trends score + rising queries + your knowledge of topic momentum.
 - platform_risk: Brand safety + channel size. Large brand-safe channel = 80+. Small or controversial = 40-60.
@@ -309,7 +309,7 @@ Based on the above data and your own knowledge, return a JSON object with EXACTL
 - overall: growth×0.25 + engagement×0.15 + monetization×0.20 + consistency×0.15 + trend×0.10 + risk×0.05 + diversification×0.05 + volatility×0.05
 
 ## effective_rpm_usd — this is the single most important number. Get it right:
-This is the TOTAL YouTube Partner Programme income per 1000 long-form views, combining ALL streams:
+This is the TOTAL AdSense income per 1000 long-form views, combining ALL streams YouTube pays through AdSense:
   effective_rpm = ad_rpm + premium_rpm_equiv + fan_funding_rpm_equiv + shopping_rpm_equiv
 
 Step 1 — Ad RPM: Use your real knowledge of YouTube Studio RPMs (what creators actually see, after YouTube's 45% cut):
@@ -348,7 +348,7 @@ IMPORTANT: Python code already applies `velocity_trend_pct × 0.4` as a trend ad
 
 ## CRITICAL: Revenue sanity check (do this BEFORE finalising effective_rpm_usd):
 1. Monthly views estimate = (p50_views × 30) / upload_cadence_days  (this is the per-month view rate from typical single-video performance)
-2. Monthly YPP income = monthly_views / 1000 × effective_rpm_usd
+2. Monthly AdSense income = monthly_views / 1000 × effective_rpm_usd
 3. Cross-check against subscriber tier reality:
    - nano (<10K subs): $0–$200/month
    - micro (10K–100K subs): $50–$1,500/month
@@ -758,7 +758,7 @@ def compute_revenue_proxy(youtube_data: dict, llm_result: dict | None = None) ->
         return round((views / 1000) * SHORTS_CPM * sh_per_month, 2)
 
     return {
-        "revenue_source": "full_ypp",
+        "revenue_source": "adsense",
         "niche_detected": niche,
         "effective_rpm_usd": effective_rpm,
         "rpm_reasoning": rpm_reasoning,

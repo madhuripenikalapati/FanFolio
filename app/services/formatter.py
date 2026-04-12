@@ -337,7 +337,7 @@ def build_report(
                 "notes": "Optimistic (P75): strong momentum, good algorithm pickup, no major dips",
             },
         },
-        "revenue_scenarios_ypp": {
+        "revenue_scenarios_adsense": {
             "90d": {
                 "low":  {"views": _fmt_number(tf_90.get("p10", 0)), "estimated_revenue": rev_str(tf_90.get("p10", 0))},
                 "base": {"views": _fmt_number(tf_90.get("p50", 0)), "estimated_revenue": rev_str(tf_90.get("p50", 0))},
@@ -369,7 +369,7 @@ def build_report(
         "ai_assessment_summary": {
             "strengths": bullish,
             "watch_factors": risk_flags,
-            "estimated_monthly_ypp_income": f"${round((tf_180.get('p50', 0) / 1000) * rpm / 6):,}",
+            "estimated_monthly_adsense_income": f"${round((tf_180.get('p50', 0) / 1000) * rpm / 6):,}",
             "confidence_score": confidence,
             "confidence_based_on": f"{data_points:,}+ data points",
             "narrative": narrative,

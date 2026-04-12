@@ -119,7 +119,13 @@ async def run_analysis(
                 yt_metrics = youtube_data.get("metrics", {})
                 yt_channel = youtube_data.get("channel", {})
                 growth_pct = yt_metrics.get("velocity_trend_pct", 0) or yt_metrics.get("growth_signal_pct", 0) or 0
-                genres = _genres_for_niche(niche_raw)
+                # Use LLM-detected genres if available, else fall back to niche map
+                llm_genres = (
+                    llm_result.get("enriched", {}).get("niche_label", "")
+                    if llm_result and not llm_result.get("error")
+                    else ""
+                )
+                genres = _genres_from_llm(llm_genres) or _genres_for_niche(niche_raw)
                 creator.genres = genres
                 creator.niche = niche_raw
                 creator.ai_score = ai_score
@@ -170,6 +176,24 @@ _NICHE_GENRES: dict[str, list[str]] = {
     "news":          ["News", "Politics"],
     "general":       ["Lifestyle"],
 }
+
+
+def _genres_from_llm(niche_label: str) -> list[str]:
+    """
+    Parse genres directly from the LLM's niche_label (e.g. 'AI • Tech • Entrepreneurship').
+    Returns a list of matched genre names from the known genre set.
+    Falls back to empty list if nothing matches (caller uses _genres_for_niche as fallback).
+    """
+    known_genres = {
+        "AI", "Beauty", "Business", "Comedy", "Cooking", "Education",
+        "Entertainment", "Entrepreneurship", "Esports", "Fashion", "Finance",
+        "Fitness", "Food", "Gaming", "Health", "Investing", "Learning",
+        "Lifestyle", "Music", "News", "Politics", "Recipes", "Science",
+        "Software", "Sports", "Tech", "Travel", "Tutorials", "Vlogging", "Wellness",
+    }
+    label_lower = niche_label.lower()
+    matched = [g for g in known_genres if g.lower() in label_lower]
+    return matched[:5] if matched else []
 
 
 def _genres_for_niche(niche: str) -> list[str]:
@@ -266,6 +290,15 @@ def _build_forecast(youtube_data: dict, llm_result: dict) -> dict:
             "videos_count": videos_in_period,
         }
 
+    # Viral video flag — if P90 is more than 5× P50, one outlier is inflating the ceiling
+    viral_flag = None
+    if p50_per_vid > 0 and p90_per_vid > p50_per_vid * 5:
+        viral_flag = (
+            f"P90 ({p90_per_vid:,} views) is {p90_per_vid // max(1, p50_per_vid)}× above P50 "
+            f"({p50_per_vid:,} views) — one or more viral outliers may be inflating the optimistic forecast. "
+            f"Base (P50) scenario is the most reliable estimate."
+        )
+
     return {
         "base": {"p10": p10_per_vid, "p50": p50_per_vid, "p90": p90_per_vid, "last5_avg": last5_avg},
         "adjusted": {
@@ -281,6 +314,7 @@ def _build_forecast(youtube_data: dict, llm_result: dict) -> dict:
         },
         "timeframes": timeframes,
         "adjustment_reasoning": adjustment.get("reasoning"),
+        "viral_flag": viral_flag,
         "risk_flags": llm_result.get("risk_flags", []),
         "bullish_signals": llm_result.get("bullish_signals", []),
         "signal_flags": llm_result.get("signal_flags", {"trend": [], "social": []}),
@@ -351,8 +385,10 @@ def _compute_confidence(
         data_points += media * 3 + 5
 
     if not trends_data.get("error"):
-        sources_ok += 1
-        data_points += len(trends_data.get("history", [])) + 5
+        # Google Trends tracks creator name popularity, not topic — weak signal for smaller creators
+        # Count as 0.5 source weight rather than a full source
+        sources_ok += 0.5
+        data_points += len(trends_data.get("history", [])) + 2
 
     if not news_data.get("error"):
         sources_ok += 1
