@@ -9,3 +9,8 @@ openai
 anthropic
 pytrends
 apify-client
+# Outreach extractor script dependencies
+google-api-python-client
+openpyxl
+pandas
+tqdm
