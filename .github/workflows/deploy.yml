@@ -1,0 +1,95 @@
+# FanFolio (backend) — deploy on merge to main.
+# Copy to .github/workflows/deploy.yml in the FanFolio repository.
+#
+# Requires four repository secrets, all printed by `sudo ./fanzfolio-setup.sh --setup-ci`:
+#   DEPLOY_HOST      the VM's external IP
+#   DEPLOY_USER      fzdeploy
+#   DEPLOY_SSH_KEY   the private key (whole file, including BEGIN/END lines)
+#   DEPLOY_HOST_KEY  the VM's SSH host key, as a known_hosts line
+#
+# Optionally set a repository VARIABLE (Settings > Secrets and variables >
+# Actions > Variables tab) to choose the branch the VM deploys:
+#   DEPLOY_BE_BRANCH   e.g. main
+# Unset, the VM falls back to BE_BRANCH in /etc/fanzfolio/deploy.conf.
+# Precedence: manual Run-workflow input > variable > secret > VM default.
+#
+# The key on the VM is locked to a forced command: it can run `be`, `ui` or
+# `all` (each optionally as <side>:<branch>) and nothing else. It is not a shell.
+
+name: Deploy backend
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:          # lets you redeploy by hand from the Actions tab
+    inputs:
+      branch:
+        description: 'Branch to deploy (blank = repo variable, else the VM default)'
+        required: false
+        type: string
+        default: ''
+
+# Two pushes to this repo queue rather than racing. Cross-repo collisions are
+# handled on the VM, whose lock the deploy waits on for up to 30 minutes.
+concurrency:
+  group: fanzfolio-deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45       # first run on a shared-core VM is slow
+    steps:
+      - name: Deploy to VM
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Empty on a push event, so it falls through to the variable.
+          DEPLOY_BRANCH: ${{ github.event.inputs.branch || vars.DEPLOY_BE_BRANCH || secrets.DEPLOY_BE_BRANCH }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST" || { echo "::error::DEPLOY_HOST secret is not set"; exit 1; }
+
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # Pinned host key rather than ssh-keyscan: trust-on-first-use on a
+          # public runner is exactly where a MITM would sit.
+          printf '%s\n' "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          # "be" => the VM runs the deployer with --skip-ui. No vite rebuild for
+          # a python-only change. "be:<branch>" adds --be-branch <branch>.
+          target=be
+          if [ -n "${DEPLOY_BRANCH:-}" ]; then
+            # Fail here on a typo rather than waiting for the VM to reject it.
+            # The VM re-validates regardless; this is only for a clearer error.
+            case "$DEPLOY_BRANCH" in
+              [A-Za-z0-9]*) ;;
+              *) echo "::error::branch '$DEPLOY_BRANCH' must start with a letter or digit"; exit 1 ;;
+            esac
+            case "$DEPLOY_BRANCH" in
+              *[!A-Za-z0-9._/-]*|*..*)
+                echo "::error::branch '$DEPLOY_BRANCH' contains characters the VM will reject"; exit 1 ;;
+            esac
+            target="be:${DEPLOY_BRANCH}"
+            echo "Deploying backend branch: $DEPLOY_BRANCH"
+          else
+            echo "Deploying backend at the VM's configured branch (deploy.conf)"
+          fi
+
+          ssh -i ~/.ssh/id_ed25519 \
+              -o ServerAliveInterval=30 -o ServerAliveCountMax=120 \
+              -o ConnectTimeout=20 \
+              "${DEPLOY_USER}@${DEPLOY_HOST}" "$target"
+
+      - name: Verify what is live
+        if: success()
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          set -euo pipefail
+          echo "Build stamp now served:"
+          curl -fsSLk --max-time 20 "http://${DEPLOY_HOST}/build-info.txt"
