@@ -86,8 +86,11 @@ def predict_income_floor(f: Any, inr_per_usd: float) -> dict[str, Any]:
         "bad_month_income_inr": round(floor_inr, 2),
         "verified": verified,
         "floor_confidence_pct": confidence_pct,
+        # "declining" is reserved for a real downtrend; a mild dip in view velocity
+        # while the channel is otherwise healthy is "softening", not decline.
         "direction": "growing" if f.growth_trend_pct > 5
-                     else "declining" if f.growth_trend_pct < -5 else "flat",
+                     else "declining" if f.growth_trend_pct < -15
+                     else "softening" if f.growth_trend_pct < -5 else "flat",
         "factors": {
             "trajectory": round(traj, 3),
             "engagement": round(eng, 3),

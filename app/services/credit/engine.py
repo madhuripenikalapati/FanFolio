@@ -35,7 +35,7 @@ from typing import Any
 from app.services.credit.features import CreditFeatures
 from app.services.credit.income_forecast import predict_income_floor
 
-MODEL_VERSION = "creditscore-v0.3.0-floor"
+MODEL_VERSION = "creditscore-v0.3.1-floor"
 
 INR_PER_USD = 83.0
 
@@ -113,7 +113,10 @@ def _current_foir(f: CreditFeatures) -> tuple[float | None, float]:
 
 def _p_bureau_history(f: CreditFeatures) -> tuple[float, dict]:
     if f.bureau_score is None:
-        base, known = 42.0, False
+        # Data UNAVAILABLE is neutral, never a penalty — absence of a bureau file
+        # is not evidence of bad credit. It lowers confidence and tightens the
+        # limit elsewhere; it must not dock the score.
+        base, known = 50.0, False
     else:
         base, known = _lerp_score(f.bureau_score, 300, 900), True
     base -= f.bureau_defaults * 25.0
@@ -129,7 +132,7 @@ def _p_reputation(f: CreditFeatures) -> tuple[float, dict]:
 
 def _p_track_record(f: CreditFeatures) -> tuple[float, dict]:
     if f.tenure_months is None:
-        tenure_score, known = 35.0, False
+        tenure_score, known = 50.0, False   # unknown tenure is neutral, not a penalty
     else:
         tenure_score, known = _lerp_score(f.tenure_months, 0, 48), True
     audience = _lerp_score(math.log10(f.audience_size + 1), 3.0, 6.5) if f.audience_size > 0 else 0.0
@@ -180,7 +183,7 @@ def _p_cash_flow_conduct(f: CreditFeatures) -> tuple[float, dict]:
 def _p_capital_buffer(f: CreditFeatures) -> tuple[float, dict]:
     income = _typical_income_inr(f)
     if f.liquid_savings_inr is None and f.net_worth_inr is None:
-        return 40.0, {"capital_data": False}
+        return 50.0, {"capital_data": False}   # no capital data is neutral, not a penalty
     score = 0.0
     if f.liquid_savings_inr is not None and income > 0:
         score = max(score, _lerp_score(f.liquid_savings_inr / income, 0, 6))
@@ -226,16 +229,27 @@ def _pd_from_score(score: int) -> float:
     return round(_PD_AT_MAX * (_PD_AT_MIN / _PD_AT_MAX) ** frac, 4)
 
 
-def _affordability(f: CreditFeatures, psmi_inr: float, tenure_months: int) -> dict:
-    """Size the max loan from the SAFE floor (PSMI), not from a lucky month."""
+def _affordability(f: CreditFeatures, psmi_inr: float, tenure_months: int, apr: float) -> dict:
+    """Size the max loan from the SAFE floor (PSMI), not from a lucky month.
+
+    The affordable principal is the present value of the max serviceable EMI on a
+    standard reducing-balance loan at the indicative APR — not EMI x months, which
+    overstates the principal by ignoring interest.
+    """
     obligations = f.monthly_obligations_inr or 0.0
     # new EMI must fit under FOIR on the floor, and under the EMI-share cap
     emi_from_foir = _MAX_FOIR * psmi_inr - obligations
     max_emi = min(_MAX_EMI_SHARE * psmi_inr, emi_from_foir)
     max_emi = max(0.0, max_emi)
-    affordable_principal = max_emi * max(1, tenure_months)      # interest ignored (conservative)
+    n = max(1, tenure_months)
+    r = apr / 12.0
+    if r > 0:
+        affordable_principal = max_emi * (1.0 - (1.0 + r) ** (-n)) / r
+    else:
+        affordable_principal = max_emi * n
     return {"psmi_inr": round(psmi_inr, 2), "existing_obligations_inr": round(obligations, 2),
-            "max_emi_inr": round(max_emi, 2), "affordable_principal_inr": round(affordable_principal, 2)}
+            "max_emi_inr": round(max_emi, 2), "affordable_principal_inr": round(affordable_principal, 2),
+            "basis": "reducing_balance", "apr_used": apr}
 
 
 def _recommended_limit_inr(band: str, psmi_inr: float, afford: dict, floor_confidence: float) -> int:
@@ -306,7 +320,7 @@ def score_creditworthiness(
 
     # ── 3. Affordability from the floor ──────────────────────────────────────
     tenure = _BAND_TENURE_MONTHS[band] or 6
-    afford = _affordability(f, psmi, tenure)
+    afford = _affordability(f, psmi, tenure, _BAND_APR[band])
 
     # ── 4. Gates & knockouts ─────────────────────────────────────────────────
     knockouts: list[str] = []
@@ -366,8 +380,18 @@ def score_creditworthiness(
         c_rollup[c]["weight"] += pdct["weight"]
     five_c_scores = {c: round(v["weighted"] / v["weight"], 1) for c, v in c_rollup.items()}
 
+    # When identity, bureau and bank data are all absent, the score ranks the
+    # creator's PUBLIC profile — it is a provisional read, not a confident
+    # statement of financial risk. Flag it so it is never presented as a settled
+    # risk grade.
+    unverified_basis = (not f.identity_verified
+                        and f.bureau_score is None
+                        and f.bounce_count_6m is None)
+
     return {
         "model_version": MODEL_VERSION,
+        "assessment_basis": "public_unverified" if unverified_basis else "verified_inputs",
+        "provisional": unverified_basis,
         "creator_name": f.creator_name,
         "niche": f.niche,
         "credit_score": score,
