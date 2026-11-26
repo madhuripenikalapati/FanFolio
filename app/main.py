@@ -48,6 +48,7 @@ app.add_middleware(
         "https://fanzfolio.com",
         "https://quickstart-guide-6.preview.emergentagent.com"
     ],
+    allow_origin_regex=r"https://.*\.onrender\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
