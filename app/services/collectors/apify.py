@@ -5,21 +5,26 @@ import asyncio
 import httpx
 
 from app.core.config import settings
+from app.services.collectors import apify_keys
 
 BASE_URL = "https://api.apify.com/v2"
 
 
 async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict) -> list[dict]:
-    """Run an Apify actor synchronously (waits for completion).
-    Apify URLs use ~ as separator, not /."""
+    """Run an Apify actor synchronously, rotating pooled tokens on a quota/limit
+    error. Apify URLs use ~ as separator, not /."""
     actor_path = actor_id.replace("/", "~")
-    resp = await client.post(
-        f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items",
-        params={"token": settings.apify_api_key},
-        json=input_data,
-        timeout=120,
-    )
-    resp.raise_for_status()
+    url = f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items"
+    attempts = max(1, apify_keys.count())
+    for _ in range(attempts):
+        resp = await client.post(url, params={"token": apify_keys.current()},
+                                 json=input_data, timeout=120)
+        if apify_keys.is_quota_status(resp.status_code):
+            apify_keys.advance()
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    resp.raise_for_status()   # all keys exhausted -> raise the last error
     return resp.json()
 
 
@@ -27,6 +32,29 @@ async def collect_twitter(creator_name: str, twitter_handle: str | None = None) 
     """Use native Twitter API v2 (bearer token). Apify not needed for Twitter."""
     from app.services.collectors.twitter import collect as twitter_collect
     return await twitter_collect(twitter_handle or creator_name)
+
+
+async def collect_instagram_light(instagram_username: str | None = None) -> dict:
+    """Followers-only Instagram fetch (one Apify call) — fast, for concentration."""
+    if not settings.apify_api_key or not instagram_username:
+        return {"error": "not available"}
+    async with httpx.AsyncClient() as client:
+        try:
+            details = await _run_actor(
+                client,
+                settings.apify_actor_instagram,
+                {"directUrls": [f"https://www.instagram.com/{instagram_username}/"],
+                 "resultsType": "details"},
+            )
+            p = details[0] if details else {}
+            return {
+                "username": instagram_username,
+                "followers_count": p.get("followersCount"),
+                "media_count": p.get("postsCount") or p.get("mediaCount"),
+                "verified": p.get("verified"),
+            }
+        except Exception as e:
+            return {"error": str(e)}
 
 
 async def collect_instagram(instagram_username: str | None = None) -> dict:

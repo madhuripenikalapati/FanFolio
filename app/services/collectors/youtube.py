@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.core.config import settings
+from app.services.collectors import yt_keys
 
 BASE_URL = "https://www.googleapis.com/youtube/v3"
 
@@ -45,14 +46,14 @@ async def _resolve_channel_id(client: httpx.AsyncClient, channel_input: str) -> 
         return parsed["value"]
 
     # Resolve handle to channel ID via search
-    resp = await client.get(
+    resp = await yt_keys.get(
+        client,
         f"{BASE_URL}/search",
-        params={
+        {
             "part": "snippet",
             "q": parsed["value"],
             "type": "channel",
             "maxResults": 1,
-            "key": settings.youtube_api_key,
         },
     )
     resp.raise_for_status()
@@ -63,12 +64,12 @@ async def _resolve_channel_id(client: httpx.AsyncClient, channel_input: str) -> 
 
 
 async def _fetch_channel_metadata(client: httpx.AsyncClient, channel_id: str) -> dict:
-    resp = await client.get(
+    resp = await yt_keys.get(
+        client,
         f"{BASE_URL}/channels",
-        params={
+        {
             "part": "snippet,statistics,brandingSettings,contentDetails",
             "id": channel_id,
-            "key": settings.youtube_api_key,
         },
     )
     resp.raise_for_status()
@@ -98,12 +99,12 @@ async def _fetch_channel_metadata(client: httpx.AsyncClient, channel_id: str) ->
 
 async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_results: int = 50) -> list[dict]:
     # Get uploads playlist ID
-    resp = await client.get(
+    resp = await yt_keys.get(
+        client,
         f"{BASE_URL}/channels",
-        params={
+        {
             "part": "contentDetails",
             "id": channel_id,
-            "key": settings.youtube_api_key,
         },
     )
     resp.raise_for_status()
@@ -114,13 +115,13 @@ async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_r
     uploads_playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
 
     # Get video IDs from uploads playlist
-    resp = await client.get(
+    resp = await yt_keys.get(
+        client,
         f"{BASE_URL}/playlistItems",
-        params={
+        {
             "part": "contentDetails,snippet",
             "playlistId": uploads_playlist,
             "maxResults": max_results,
-            "key": settings.youtube_api_key,
         },
     )
     resp.raise_for_status()
@@ -131,12 +132,12 @@ async def _fetch_recent_videos(client: httpx.AsyncClient, channel_id: str, max_r
         return []
 
     # Fetch full stats for each video
-    resp = await client.get(
+    resp = await yt_keys.get(
+        client,
         f"{BASE_URL}/videos",
-        params={
+        {
             "part": "snippet,statistics,contentDetails",
             "id": ",".join(video_ids),
-            "key": settings.youtube_api_key,
         },
     )
     resp.raise_for_status()

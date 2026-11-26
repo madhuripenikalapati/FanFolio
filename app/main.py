@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.db.session import Base, engine, AsyncSessionLocal
 from app.models import CreatorAnalysis, Creator, Campaign, Investment  # noqa: F401
 from app.models.genre import Genre
-from app.routers import creators, campaigns, genres
+from app.routers import creators, campaigns, genres, credit
 
 # All genres that ship with the platform — new ones are added dynamically during analysis
 _SEED_GENRES = [
@@ -56,6 +56,7 @@ app.add_middleware(
 app.include_router(creators.router, prefix="/api/v1")
 app.include_router(campaigns.router, prefix="/api/v1")
 app.include_router(genres.router, prefix="/api/v1")
+app.include_router(credit.router, prefix="/api/v1")
 
 
 @app.get("/health")

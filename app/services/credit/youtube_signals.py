@@ -1,0 +1,170 @@
+"""
+Real YouTube data -> credit features.
+
+Pulls a creator's live public YouTube stats (via the existing collector) and maps
+them into CreditFeatures the floor model consumes. What is REAL here:
+  * growth trajectory  (velocity_trend_pct — real)
+  * audience engagement (likes+comments/views — real)
+  * income steadiness   (spread of real per-video views)
+  * subscribers, tenure, upload cadence (real)
+
+What is an ESTIMATE (clearly flagged): monthly income is views × an RPM proxy,
+not verified earnings. Verified income comes later from Account Aggregator. This
+is a PRE-SCREEN from public data — KYC, bank and bureau are still pending.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import asyncio
+import math
+
+from app.services.collectors import youtube
+from app.services.credit.controversy import check_controversy
+from app.services.credit.sentiment import audience_sentiment
+from app.services.credit.brand_deals import brand_deal_profile
+from app.services.credit.features import CreditFeatures
+from app.services.llm import compute_revenue_proxy
+
+
+def _clamp(x: float, lo: float = 0.0, hi: float = 100.0) -> float:
+    return max(lo, min(hi, x))
+
+
+def _tenure_months(published_at: str | None) -> int | None:
+    if not published_at:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(published_at, fmt).replace(tzinfo=timezone.utc)
+            return max(0, int((datetime.now(timezone.utc) - dt).days / 30.44))
+        except ValueError:
+            continue
+    return None
+
+
+def _active_audience_score(active_ratio: float, engagement_rate_pct: float) -> float:
+    """
+    Audience HEALTH, not raw likes. Back-testing showed raw engagement rate is
+    confounded with channel size (points the wrong way). The validated signal is
+    the ACTIVE AUDIENCE ratio = avg views / subscribers (what fraction of the
+    claimed audience actually shows up). ~20%+ watching is excellent. A small
+    interaction component is kept as a secondary signal.
+    """
+    active = _clamp(active_ratio / 0.20 * 100.0)          # 20% of subs watching -> 100
+    interaction = _clamp(engagement_rate_pct / 8.0 * 100.0)
+    return round(0.8 * active + 0.2 * interaction)
+
+
+def _growth_score(velocity_trend_pct: float) -> float:
+    return _clamp((velocity_trend_pct + 50.0) / 100.0 * 100.0)   # -50%->0, +50%->100
+
+
+def _consistency_from_views(p10: float, p50: float, p90: float, videos_per_month: float = 4.0) -> float:
+    """
+    MONTHLY income consistency, not per-video. Individual videos vary a lot, but
+    monthly income is the sum of many videos — so posting volume stabilizes it
+    (central-limit effect: effective spread shrinks by ~sqrt(videos/month)). A
+    creator posting 40x/month has far steadier monthly income than one posting
+    once, for the same per-video variance.
+    """
+    if p50 <= 0:
+        return 50.0
+    per_video_spread = (p90 - p10) / p50
+    monthly_spread = per_video_spread / math.sqrt(max(1.0, videos_per_month))
+    return _clamp(100.0 - monthly_spread * 25.0)
+
+
+async def features_from_youtube(handle: str) -> dict[str, Any]:
+    """
+    Fetch live YouTube data for `handle` and build credit features + a summary.
+    Returns {"error": ...} if the channel can't be resolved.
+    """
+    data = await youtube.collect(handle)
+    if data.get("error"):
+        return {"error": data["error"]}
+
+    channel = data.get("channel", {})
+    metrics = data.get("metrics", {})
+    revenue = compute_revenue_proxy(data, None)          # RPM fallback, no LLM
+    lf = revenue.get("long_form", {})
+
+    # Controversy (web) + sentiment (comments) + brand-deal profile, in parallel.
+    controversy, sentiment, brands = await asyncio.gather(
+        check_controversy(channel.get("name") or handle),
+        audience_sentiment(data.get("recent_videos", [])),
+        brand_deal_profile(channel.get("name") or handle, data.get("recent_videos", [])),
+    )
+
+    p10 = metrics.get("p10_views", 0) or 0
+    p50 = metrics.get("p50_views", 0) or 0
+    p90 = metrics.get("p90_views", 0) or 0
+    engagement_pct = metrics.get("engagement_rate_pct", 0) or 0
+
+    # Growth trend is unreliable for high-frequency posters: a creator posting
+    # ~daily has only a ~2-week window in the 50-video sample, and brand-new
+    # videos haven't matured, faking a decline. Dampen the trend toward 0 as
+    # cadence gets faster (keep >=30% so real moves still register).
+    raw_velocity = metrics.get("velocity_trend_pct", 0) or 0
+    cadence = metrics.get("upload_cadence_days") or 7
+    trend_damp = min(1.0, max(0.3, cadence / 4.0))
+    velocity = round(raw_velocity * trend_damp, 1)
+    _videos_per_month = max(1.0, min(60.0, 30.0 / cadence))   # cap at 60/mo
+
+    features = CreditFeatures(
+        creator_name=channel.get("name"),
+        niche=revenue.get("niche_detected"),
+        # income estimate (views × RPM proxy — NOT verified)
+        monthly_income_usd_p10=lf.get("monthly_adsense_p10_usd", 0) or 0,
+        monthly_income_usd_p50=lf.get("monthly_adsense_p50_usd", 0) or 0,
+        monthly_income_usd_p90=lf.get("monthly_adsense_p90_usd", 0) or 0,
+        # REAL performance signals
+        growth_trend_pct=velocity,
+        growth_score=_growth_score(velocity),
+        # Audience health = active-audience ratio (views/subs), the back-tested signal
+        engagement_score=_active_audience_score(
+            ((metrics.get("avg_views") or 0) / channel["subscriber_count"])
+            if channel.get("subscriber_count") else 0.0,
+            engagement_pct,
+        ),
+        income_consistency=_consistency_from_views(p10, p50, p90, _videos_per_month),
+        income_volatility=100.0 - _consistency_from_views(p10, p50, p90, _videos_per_month),
+        tenure_months=_tenure_months(channel.get("published_at")),
+        audience_size=channel.get("subscriber_count", 0) or 0,
+        # REAL controversy signal from web search
+        controversy_count=controversy["controversy_count"],
+        risk_flag_count=len(controversy["risk_flags"]),
+        # single-platform view (we only see YouTube) -> honest concentration flags
+        platform_diversification=30.0,
+        concentration_risk=70.0,
+        platform_risk=50.0,
+        # pre-screen: KYC assumed for the indicative score; bank/bureau still pending
+        identity_verified=True,
+        data_confidence=_clamp(45.0 + (metrics.get("videos_analyzed", 0) or 0) * 1.5, 45, 75),
+        data_points=metrics.get("videos_analyzed", 0) or 0,
+    )
+
+    summary = {
+        "source": "youtube_public",
+        "channel": channel.get("name"),
+        "handle": channel.get("handle"),
+        "subscribers": channel.get("subscriber_count"),
+        "country": channel.get("country"),
+        "avg_views": metrics.get("avg_views"),
+        "engagement_rate_pct": engagement_pct,
+        "velocity_trend_pct": velocity,
+        "upload_cadence_days": metrics.get("upload_cadence_days"),
+        "videos_analyzed": metrics.get("videos_analyzed"),
+        "estimated_monthly_income_usd": lf.get("monthly_adsense_p50_usd"),
+        "effective_rpm_usd": revenue.get("effective_rpm_usd"),
+        "controversy": {"count": controversy["controversy_count"],
+                        "checked": controversy["checked"],
+                        "flags": controversy["risk_flags"]},
+        "sentiment": sentiment,
+        "brand_deals": brands,
+        "pending_verification": ["KYC", "bank_income_via_AA", "credit_bureau"],
+        "note": "Income is a views×RPM estimate, not verified. Pre-screen from public data.",
+    }
+    return {"features": features, "summary": summary}

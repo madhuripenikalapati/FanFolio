@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     # YouTube
     youtube_api_key: str = ""
+    youtube_api_keys: str = ""   # comma-separated pool; rotated on quota exhaustion
 
     # Instagram
     instagram_access_token: str = ""
@@ -19,6 +20,7 @@ class Settings(BaseSettings):
 
     # Apify (Instagram, TikTok, X, LinkedIn scraping)
     apify_api_key: str = ""
+    apify_api_keys: str = ""   # comma-separated pool; rotated on quota/limit
     apify_actor_twitter: str = "apidojo/tweet-scraper"
     apify_actor_instagram: str = "apify/instagram-scraper"
     apify_actor_tiktok: str = "clockworks/tiktok-profile-scraper"
@@ -30,6 +32,11 @@ class Settings(BaseSettings):
     # News & Search
     news_api_key: str = ""
     serper_api_key: str = ""
+    serper_api_keys: str = ""   # comma-separated pool; rotated on credit exhaustion
+
+    # AI (OpenAI)
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
 
     # AI (Groq - fallback)
     groq_api_key: str = ""
