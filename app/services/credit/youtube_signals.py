@@ -26,6 +26,8 @@ from app.services.credit.controversy import check_controversy
 from app.services.credit.sentiment import audience_sentiment
 from app.services.credit.brand_deals import brand_deal_profile
 from app.services.credit.features import CreditFeatures
+from app.services.credit.income_model import INR_PER_USD, estimate_personal_income
+from app.services.credit.niche import classify_niche
 from app.services.llm import compute_revenue_proxy
 
 
@@ -88,15 +90,19 @@ async def features_from_youtube(handle: str) -> dict[str, Any]:
 
     channel = data.get("channel", {})
     metrics = data.get("metrics", {})
-    revenue = compute_revenue_proxy(data, None)          # RPM fallback, no LLM
-    lf = revenue.get("long_form", {})
+    revenue = compute_revenue_proxy(data, None)          # legacy AdSense proxy (investor view)
 
-    # Controversy (web) + sentiment (comments) + brand-deal profile, in parallel.
-    controversy, sentiment, brands = await asyncio.gather(
+    # Controversy (web) + sentiment (comments) + brand-deal profile + content niche, in parallel.
+    controversy, sentiment, brands, niche = await asyncio.gather(
         check_controversy(channel.get("name") or handle),
         audience_sentiment(data.get("recent_videos", [])),
         brand_deal_profile(channel.get("name") or handle, data.get("recent_videos", [])),
+        classify_niche(channel, data.get("recent_videos", [])),
     )
+
+    # Personal take-home income: deterministic bottom-up arithmetic. The LLM calls
+    # above only supply inputs (niche, sponsor frequency); every rupee reconciles.
+    income = estimate_personal_income(data, niche["niche"], brands)
 
     p10 = metrics.get("p10_views", 0) or 0
     p50 = metrics.get("p50_views", 0) or 0
@@ -115,11 +121,11 @@ async def features_from_youtube(handle: str) -> dict[str, Any]:
 
     features = CreditFeatures(
         creator_name=channel.get("name"),
-        niche=revenue.get("niche_detected"),
-        # income estimate (views × RPM proxy — NOT verified)
-        monthly_income_usd_p10=lf.get("monthly_adsense_p10_usd", 0) or 0,
-        monthly_income_usd_p50=lf.get("monthly_adsense_p50_usd", 0) or 0,
-        monthly_income_usd_p90=lf.get("monthly_adsense_p90_usd", 0) or 0,
+        niche=niche["niche"],
+        # personal take-home in a bad / typical / good month (estimate — NOT verified)
+        monthly_income_usd_p10=round(income["low_inr"] / INR_PER_USD, 2),
+        monthly_income_usd_p50=round(income["mid_inr"] / INR_PER_USD, 2),
+        monthly_income_usd_p90=round(income["high_inr"] / INR_PER_USD, 2),
         # REAL performance signals
         growth_trend_pct=velocity,
         growth_score=_growth_score(velocity),
@@ -157,14 +163,19 @@ async def features_from_youtube(handle: str) -> dict[str, Any]:
         "velocity_trend_pct": velocity,
         "upload_cadence_days": metrics.get("upload_cadence_days"),
         "videos_analyzed": metrics.get("videos_analyzed"),
-        "estimated_monthly_income_usd": lf.get("monthly_adsense_p50_usd"),
-        "effective_rpm_usd": revenue.get("effective_rpm_usd"),
+        "niche": niche["niche"],
+        "niche_source": niche.get("source"),
+        # typical-month personal take-home (what the floor is built from), and the RPM behind it
+        "estimated_monthly_income_usd": round(income["mid_inr"] / INR_PER_USD, 2),
+        "effective_rpm_usd": income["streams"]["adsense"]["rpm_usd"],
+        "income_estimate": income,
         "controversy": {"count": controversy["controversy_count"],
                         "checked": controversy["checked"],
                         "flags": controversy["risk_flags"]},
         "sentiment": sentiment,
         "brand_deals": brands,
         "pending_verification": ["KYC", "bank_income_via_AA", "credit_bureau"],
-        "note": "Income is a views×RPM estimate, not verified. Pre-screen from public data.",
+        "note": ("Income is a bottom-up estimate of personal take-home (AdSense + sponsorships + "
+                 "affiliate − costs − tax) from public data, not verified. Pre-screen only."),
     }
     return {"features": features, "summary": summary}

@@ -137,16 +137,20 @@ async def features_from_creator(
         "cross_platform_health": cross,
     }
 
-    # Realistic income (LLM + web): replaces AdSense-only, which lowballs
-    # established creators (sponsorships ignored). Uses conservative PERSONAL
-    # take-home; the floor is built on the low end.
-    adsense_usd = summary.get("estimated_monthly_income_usd") or 0
-    inc = await _safe(estimate_income(summary, adsense_usd), 22)
-    if isinstance(inc, dict) and inc.get("available"):
-        features.monthly_income_usd_p10 = round(inc["low_inr"] / _INR_PER_USD, 2)
-        features.monthly_income_usd_p50 = round(inc["mid_inr"] / _INR_PER_USD, 2)
-        features.monthly_income_usd_p90 = round(inc["high_inr"] / _INR_PER_USD, 2)
-        summary["income_estimate"] = inc
+    # Income NUMBERS come only from the deterministic model in features_from_youtube.
+    # The LLM + web read is kept for what public metrics can't see — creator type
+    # (e.g. founder with company income) and streams that exist but can't be sized.
+    # Its own rupee figures are kept as a labelled cross-check and never feed the score.
+    inc = summary.get("income_estimate")
+    gross_adsense_usd = (inc or {}).get("streams", {}).get("adsense", {}).get("base_inr", 0) / _INR_PER_USD
+    llm = await _safe(estimate_income(summary, gross_adsense_usd), 22)
+    if inc and isinstance(llm, dict) and llm.get("available"):
+        inc["creator_type"] = llm.get("creator_type")
+        inc["classification_reason"] = llm.get("classification_reason")
+        inc["unquantified_streams"] = list(dict.fromkeys(
+            inc["unquantified_streams"] + (llm.get("unquantified_streams") or [])))[:10]
+        inc["llm_crosscheck"] = {"scenarios": llm.get("scenarios"), "confidence": llm.get("confidence"),
+                                 "note": "LLM + web estimate, for comparison only. Not used in the score."}
 
     return {"features": features, "summary": summary}
 
