@@ -1,0 +1,619 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Creator Pre-Screen Sample</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+  /* Layout: single-column underwriting memo — income build, trajectory, floor, affordability, stress, provenance. */
+  :root{
+    --bg:#f4f5f7; --surface:#ffffff; --surface-2:#eef1f5; --ink:#141b2e; --muted:#5b667d;
+    --line:#dfe3ea; --accent:#2f5bea; --accent-soft:#e7edfd;
+    --good:#1f8a52; --good-soft:#e2f3e9; --warn:#b9770d; --warn-soft:#fbf0d9; --crit:#c6362f; --crit-soft:#fae4e2;
+    --font-head:"Space Grotesk",system-ui,sans-serif; --font-body:"Inter",system-ui,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#0c1018; --surface:#141a26; --surface-2:#1b2230; --ink:#eef1f7; --muted:#9aa6bd;
+    --line:#28313f; --accent:#6f91ff; --accent-soft:#1c2740;
+    --good:#49c488; --good-soft:#133026; --warn:#e2a53c; --warn-soft:#352a12; --crit:#f07a73; --crit-soft:#361d1d;
+    color-scheme:dark;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#0c1018; --surface:#141a26; --surface-2:#1b2230; --ink:#eef1f7; --muted:#9aa6bd;
+    --line:#28313f; --accent:#6f91ff; --accent-soft:#1c2740;
+    --good:#49c488; --good-soft:#133026; --warn:#e2a53c; --warn-soft:#352a12; --crit:#f07a73; --crit-soft:#361d1d;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  body{background:var(--bg);color:var(--ink);font-family:var(--font-body);line-height:1.5;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:860px;margin:0 auto;padding-block:28px 48px;
+    padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+  h1,h2,h3,h4{font-family:var(--font-head);font-weight:600;text-wrap:balance;margin:0}
+  .num{font-variant-numeric:tabular-nums}
+  .eyebrow{font-family:var(--font-head);font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:14px}
+  .muted{color:var(--muted)}
+
+  .mast{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:10px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .mark{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),#7a3bff);
+    display:grid;place-items:center;color:#fff;font-family:var(--font-head);font-weight:700;font-size:1rem}
+  .brand b{font-family:var(--font-head);font-size:1.12rem;letter-spacing:-.01em}
+  .brand span{color:var(--accent)}
+  .mast .meta{text-align:right;font-size:.78rem;line-height:1.7}
+  .usp{margin:14px 0 8px;font-family:var(--font-head);font-size:1.02rem;line-height:1.45;font-weight:500;letter-spacing:-.01em;max-width:60ch}
+  .usp b{color:var(--accent)}
+  .ribbon{margin:12px 0 22px;padding:9px 13px;border:1px dashed color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:9px;
+    font-size:.76rem;color:var(--muted);background:var(--accent-soft)}
+  .ribbon b{color:var(--ink)}
+
+  .topgrid{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}
+  @media(max-width:620px){.topgrid{grid-template-columns:1fr}}
+  .pad{padding:18px}
+  .applicant h1{font-size:1.5rem;letter-spacing:-.02em}
+  .tagrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .tag{font-size:.72rem;padding:3px 9px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--muted)}
+  .facts{margin-top:14px;display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;font-size:.84rem}
+  .facts div span{display:block;color:var(--muted);font-size:.72rem;margin-bottom:1px}
+  .facts b{font-weight:600}
+
+  .decision{padding:18px;display:flex;flex-direction:column;gap:12px;
+    background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+  .decision .status{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .pill{font-family:var(--font-head);font-weight:700;font-size:.82rem;letter-spacing:.04em;padding:5px 12px;border-radius:999px;background:var(--warn);color:#fff}
+  .score{display:flex;align-items:baseline;gap:8px}
+  .score b{font-family:var(--font-head);font-size:2.3rem;line-height:1}
+  .gauge{height:7px;border-radius:999px;background:var(--surface-2);overflow:hidden;margin-top:2px}
+  .gauge i{display:block;height:100%;width:69%;background:linear-gradient(90deg,var(--crit),var(--warn),var(--good))}
+  .terms{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:2px}
+  .terms div{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:9px 8px;text-align:center;line-height:1.3}
+  .terms span{display:block;font-size:.63rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px}
+  .terms b{display:block;font-family:var(--font-head);font-size:1rem}
+  .terms em{display:block;font-style:normal;font-size:.61rem;color:var(--muted);margin-top:3px}
+
+  section{margin-top:26px}
+  .sechead{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+  .sechead h2{font-size:1.04rem}
+  .sechead .n{font-family:var(--font-head);color:var(--accent);font-size:.8rem;font-weight:700}
+  .sechead .add{display:none}
+  .lead{font-size:.9rem;color:var(--muted);max-width:66ch;margin:-4px 0 14px}
+
+  .rev{padding:4px 2px}
+  .rev table{width:100%;border-collapse:collapse;font-size:.85rem}
+  .rev td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  .rev td:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:500}
+  .rev tr:last-child td{border-bottom:none}
+  .rev .basis{display:block;color:var(--muted);font-size:.74rem;margin-top:2px;font-weight:400}
+  .rev .total td{font-family:var(--font-head);font-weight:600;background:var(--surface-2)}
+  .rev .op td:last-child{color:var(--crit)}
+  .rev .net td{font-family:var(--font-head);font-weight:700;color:var(--accent);background:var(--accent-soft)}
+  .scen{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+  @media(max-width:560px){.scen{grid-template-columns:1fr}}
+  .scen div{border:1px solid var(--line);border-radius:10px;padding:11px 13px;text-align:center;background:var(--surface-2)}
+  .scen div.base{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+  .scen span{display:block;font-size:.66rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .scen b{font-family:var(--font-head);font-size:1.3rem}
+  .pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;font-size:.78rem}
+  .pills .p{padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--surface)}
+  .pills .uq{border-style:dashed;color:var(--muted)}
+  .pills .ex{color:var(--crit);border-color:color-mix(in srgb,var(--crit) 30%,var(--line))}
+
+  .sens,.prov{margin-top:14px;overflow-x:auto;padding:2px}
+  .sens table,.prov table{width:100%;border-collapse:collapse;font-size:.8rem;font-variant-numeric:tabular-nums;min-width:440px}
+  .sens th,.sens td{padding:8px 13px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+  .sens th:first-child,.sens td:first-child{text-align:left;color:var(--muted);white-space:normal}
+  .sens thead th,.prov thead th{font-family:var(--font-head);font-size:.64rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  .sens tbody tr:last-child td{border-bottom:none;font-family:var(--font-head);font-weight:600;color:var(--accent);background:var(--surface-2)}
+  .prov th,.prov td{padding:9px 13px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+  .prov td:last-child{text-align:right}
+  .prov tbody tr:last-child td{border-bottom:none}
+  .badge{display:inline-block;font-size:.66rem;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+  .badge.ok{background:var(--good-soft);color:var(--good)}
+  .badge.warn{background:var(--warn-soft);color:var(--warn)}
+  .badge.bad{background:var(--crit-soft);color:var(--crit)}
+  .badge.pend{background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}
+
+  .formula{margin-top:14px;padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font-size:.78rem;line-height:1.7;overflow-x:auto}
+  .formula code{font-family:var(--font-head);color:var(--ink);white-space:normal}
+  .formula .up{color:var(--good)} .formula .dn{color:var(--crit)}
+
+  .floor{padding:18px}
+  .flow{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  @media(max-width:560px){.flow{grid-template-columns:1fr}}
+  .step{border:1px solid var(--line);border-radius:11px;padding:13px 14px;background:var(--surface-2)}
+  .step.final{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+  .step span{font-size:.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  .step b{display:block;font-family:var(--font-head);font-size:1.5rem;margin-top:3px}
+  .step small{color:var(--muted);font-size:.74rem}
+
+  .chart{padding:16px 12px 8px}
+  .chart svg{width:100%;height:auto;display:block}
+
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+  @media(max-width:640px){.grid3{grid-template-columns:1fr}.grid4{grid-template-columns:1fr 1fr}}
+  .tile{padding:14px}
+  .tile .eyebrow{margin-bottom:7px}
+  .tile .big{font-family:var(--font-head);font-size:1.4rem}
+  .tile .sub{font-size:.78rem;color:var(--muted);margin-top:3px}
+
+  .foir{margin-top:14px;padding:14px 16px}
+  .foir .bar{position:relative;height:12px;border-radius:999px;background:var(--surface-2);margin:10px 0 6px}
+  .foir .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:var(--good)}
+  .foir .bar .cap{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--crit)}
+  .foir .lbl{display:flex;justify-content:space-between;font-size:.72rem;color:var(--muted)}
+
+  .fivec{padding:16px 18px}
+  .cbar{display:grid;grid-template-columns:90px 1fr 56px;gap:10px;align-items:center;margin:9px 0;font-size:.82rem}
+  .cbar .track{height:8px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+  .cbar .track i{display:block;height:100%;background:var(--accent)}
+  .cbar .track i.lo{background:var(--crit)}.cbar .track i.mid{background:var(--warn)}
+  .cbar .v{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+  .cbar em{font-style:normal;color:var(--muted);font-size:.7rem}
+
+  .reasons{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:640px){.reasons{grid-template-columns:1fr}}
+  .rlist{padding:16px 18px}
+  .rlist h3{font-size:.9rem;display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .dot{width:9px;height:9px;border-radius:3px}
+  .rlist ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px}
+  .rlist li{display:flex;justify-content:space-between;gap:12px;font-size:.83rem;align-items:baseline}
+  .rlist li em{font-style:normal;font-variant-numeric:tabular-nums;font-family:var(--font-head);font-size:.82rem}
+  .rlist li .pts-neg{color:var(--crit)} .rlist li .pts-pos{color:var(--good)}
+  .rnote{margin-top:10px;font-size:.78rem;color:var(--muted);max-width:66ch}
+
+  .ecl{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:16px}
+  @media(max-width:600px){.ecl{grid-template-columns:1fr 1fr}}
+  .ecl div{text-align:center;padding:4px}
+  .ecl span{display:block;font-size:.64rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .ecl b{font-family:var(--font-head);font-size:1.3rem}
+  .ecl .res b{color:var(--accent)}
+
+  .note{padding:18px}
+  .note p{margin:0 0 10px;font-size:.9rem}
+  .note .rec{display:inline-block;font-family:var(--font-head);font-weight:700;font-size:.8rem;color:#fff;background:var(--warn);padding:4px 12px;border-radius:999px;margin-bottom:10px}
+  .note .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:6px}
+  @media(max-width:600px){.note .cols{grid-template-columns:1fr}}
+  .note h4{font-size:.76rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 7px}
+  .note ul{margin:0;padding-left:16px;font-size:.84rem;display:flex;flex-direction:column;gap:5px}
+
+  .cp{padding:20px;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line));background:var(--accent-soft)}
+  .cp .lead{color:var(--ink);opacity:.85;margin-bottom:16px}
+  .cplist{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:600px){.cplist{grid-template-columns:1fr}}
+  .cpitem{background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:13px 14px;display:flex;gap:11px;align-items:flex-start}
+  .cpitem .ix{font-family:var(--font-head);font-weight:700;color:var(--accent);font-size:.82rem;
+    border:1.5px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:7px;min-width:26px;height:26px;display:grid;place-items:center;margin-top:1px}
+  .cpitem b{font-size:.88rem}
+  .cpitem p{margin:3px 0 0;font-size:.77rem;color:var(--muted)}
+  .cpitem .state{font-size:.64rem;text-transform:uppercase;letter-spacing:.06em;color:var(--warn);font-weight:600;margin-top:5px;display:inline-block}
+
+  .status-note{margin-top:22px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);font-size:.82rem;color:var(--muted)}
+  .status-note b{color:var(--ink)}
+  footer{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);font-size:.72rem;color:var(--muted);line-height:1.7}
+  footer b{color:var(--ink)}
+
+  /* Print / PDF pagination — keep cards and tables whole, no orphan blanks. */
+  @media print{
+    @page{size:A4;margin:12mm 11mm}
+    html,body{background:#fff}
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .wrap{max-width:none;margin:0;padding:0}
+    section{margin-top:13px}
+    .card,.cpitem,.step,.tile,.rlist,.note,.chart,.foir{break-inside:avoid}
+    .topgrid,.grid3,.grid4,.scen,.flow,.reasons,.ecl{break-inside:avoid}
+    tr{break-inside:avoid}
+    .sechead,h1,h2{break-after:avoid}
+    .usp,.ribbon,.status-note,footer{break-inside:avoid}
+  }
+</style>
+
+<div class="wrap">
+
+  <div class="mast">
+    <div class="brand"><div class="mark">F</div><b>Fan<span>Z</span>Folio</b></div>
+    <div class="meta muted">
+      Creator Underwriting Pre-Screen<br>
+      Sample · illustrative<br>
+      Model <span class="num">creditscore-v0.3.1-floor</span>
+    </div>
+  </div>
+
+  <p class="usp">An alternative credit-underwriting engine that turns creator-economy signals into a
+    <b>risk-adjusted, sustainable-income estimate</b> — so lenders can assess creators whose earnings
+    traditional salary-based models can't see.</p>
+
+  <div class="ribbon">
+    <b>Illustrative sample.</b> "Creator A" is a representative profile with example figures, shown to demonstrate the
+    method. Income is estimated through transparent, reproducible calculations from observable signals plus explicitly
+    stated assumptions. A live pre-screen runs on public data and is a provisional read, never a lending decision.
+  </div>
+
+  <!-- 01 -->
+  <div class="topgrid">
+    <div class="card pad applicant">
+      <div class="eyebrow">01 · Applicant</div>
+      <h1>Creator A</h1>
+      <div class="tagrow">
+        <span class="tag">Tech &amp; education creator</span>
+        <span class="tag">Long-form + Shorts</span>
+        <span class="tag">India</span>
+      </div>
+      <div class="facts">
+        <div><span>Primary platform</span><b class="num">YouTube · 2.1M</b></div>
+        <div><span>Also active</span><b class="num">Instagram 850K</b></div>
+        <div><span>Monthly views</span><b class="num">~11.0M</b></div>
+        <div><span>Facility requested</span><b class="num">₹10.0L · working capital</b></div>
+      </div>
+    </div>
+
+    <div class="card decision">
+      <div class="status">
+        <span class="pill">REFER</span>
+        <span class="muted" style="font-size:.78rem">Provisional · pending verification</span>
+      </div>
+      <div class="score"><b class="num">712</b><span class="muted">/ 900 · Band C · provisional</span></div>
+      <div class="gauge"><i></i></div>
+      <div class="muted" style="font-size:.8rem">Illustrative PD <b class="num">4.0%</b> (uncalibrated, over the 12-month tenure). Indicative terms if verification clears:</div>
+      <div class="terms">
+        <div><span>Offer</span><b class="num">₹8.0L</b><em>floor-sized</em></div>
+        <div><span>APR</span><b class="num">22%</b><em>risk-based</em></div>
+        <div><span>Tenure</span><b class="num">12 mo</b><em>indicative</em></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 02 -->
+  <section>
+    <div class="sechead"><span class="n">02</span><h2>Income build &amp; scenario analysis</h2></div>
+    <p class="lead">Income is estimated through transparent, reproducible calculations that combine observable
+      creator-economy signals with explicitly stated monetisation and operating-cost assumptions — AdSense as
+      monetised views × RPM × FX, sponsorship as integrations × a views-based rate, costs bottom-up. Streams that
+      can't be sized from public data are listed, not invented.</p>
+    <div class="card rev">
+      <table>
+        <tr><td>YouTube AdSense<span class="basis">9.0M long-form × $1.50 RPM + 2.0M Shorts × $0.10, × ₹83 (illustrative RPM inputs)</span></td><td>₹11.37L</td></tr>
+        <tr><td>Sponsorships<span class="basis">2 paid integrations/mo × ₹1.40L (280K views × ₹500/1K, illustrative rate)</span></td><td>₹2.80L</td></tr>
+        <tr><td>Affiliate marketing<span class="basis">Illustrative 25% of AdSense (assumption, not an industry benchmark)</span></td><td>₹2.84L</td></tr>
+        <tr class="total"><td>Gross business income / month</td><td>₹17.01L</td></tr>
+        <tr class="op"><td>Operating cost<span class="basis">Bottom-up, assumed team: 6 × ₹40K + ₹60K fixed (studio, gear, admin)</span></td><td>−₹3.00L</td></tr>
+        <tr class="op"><td>Tax<span class="basis">Simplified 30% effective-tax assumption</span></td><td>−₹4.20L</td></tr>
+        <tr class="net"><td>Personal take-home (base)</td><td>₹9.81L</td></tr>
+      </table>
+    </div>
+    <div class="scen">
+      <div><span>Conservative</span><b class="num">₹5.85L</b></div>
+      <div class="base"><span>Base</span><b class="num">₹9.81L</b></div>
+      <div><span>Strong</span><b class="num">₹14.69L</b></div>
+    </div>
+    <div class="card sens">
+      <table>
+        <thead><tr><th>Input assumption</th><th>Conservative</th><th>Base</th><th>Strong</th></tr></thead>
+        <tbody>
+          <tr><td>Long-form RPM</td><td>$1.10</td><td>$1.50</td><td>$2.00</td></tr>
+          <tr><td>Shorts RPM</td><td>$0.05</td><td>$0.10</td><td>$0.12</td></tr>
+          <tr><td>Paid integrations / mo</td><td>1</td><td>2</td><td>3</td></tr>
+          <tr><td>Fee per integration</td><td>₹1.20L</td><td>₹1.40L</td><td>₹1.60L</td></tr>
+          <tr><td>Affiliate ratio</td><td>20%</td><td>25%</td><td>30%</td></tr>
+          <tr><td>Operating cost</td><td>₹2.80L</td><td>₹3.00L</td><td>₹3.50L</td></tr>
+          <tr><td>Tax</td><td>30%</td><td>30%</td><td>30%</td></tr>
+          <tr><td>Computed take-home</td><td>₹5.85L</td><td>₹9.81L</td><td>₹14.69L</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pills">
+      <span class="p uq">Unquantified: undisclosed sponsorships</span>
+      <span class="p uq">Unquantified: memberships / courses</span>
+      <span class="p ex">Excluded: company turnover</span>
+      <span class="p ex">Excluded: equity / valuation</span>
+    </div>
+    <p class="lead" style="margin-top:12px"><b style="color:var(--ink)">Key assumptions are illustrative</b>, not validated benchmarks:
+      RPM varies by creator and content mix; the Shorts RPM and affiliate ratio need calibration; the team structure and the
+      30% effective tax are simplified; take-home assumes post-tax profit is available with no retained earnings.</p>
+  </section>
+
+  <!-- 03 -->
+  <section>
+    <div class="sechead"><span class="n">03</span><h2>Historical income trajectory</h2><span class="add">New</span></div>
+    <p class="lead">The USP is lending against <b>sustainable</b>, not headline, income — so the lender needs to see how
+      estimated income moves relative to the floor. Illustrative six-month view; a live pre-screen uses observed monthly views.</p>
+    <div class="card chart">
+      <svg viewBox="0 0 720 250" role="img" aria-label="Six-month estimated income vs sustainable floor">
+        <!-- gridlines + y labels -->
+        <g font-family="Inter, sans-serif" font-size="11" fill="var(--muted)">
+          <line x1="60" y1="30"  x2="690" y2="30"  stroke="var(--line)"/>
+          <line x1="60" y1="72"  x2="690" y2="72"  stroke="var(--line)"/>
+          <line x1="60" y1="115" x2="690" y2="115" stroke="var(--line)"/>
+          <line x1="60" y1="157" x2="690" y2="157" stroke="var(--line)"/>
+          <line x1="60" y1="200" x2="690" y2="200" stroke="var(--line)"/>
+          <text x="52" y="34"  text-anchor="end">₹12L</text>
+          <text x="52" y="76"  text-anchor="end">₹10L</text>
+          <text x="52" y="119" text-anchor="end">₹8L</text>
+          <text x="52" y="161" text-anchor="end">₹6L</text>
+          <text x="52" y="204" text-anchor="end">₹4L</text>
+        </g>
+        <!-- sustainable floor line (₹5.22L) -->
+        <line x1="60" y1="174" x2="690" y2="174" stroke="var(--warn)" stroke-width="2" stroke-dasharray="6 5"/>
+        <text x="686" y="188" text-anchor="end" font-family="Inter, sans-serif" font-size="11" fill="var(--warn)">Sustainable floor ₹5.22L</text>
+        <!-- income area + line: Jun..Nov -->
+        <polygon points="60,110 184,92 308,102 432,66 556,85 680,77 680,200 60,200"
+                 fill="var(--accent)" fill-opacity="0.12"/>
+        <polyline points="60,110 184,92 308,102 432,66 556,85 680,77"
+                  fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
+        <g fill="var(--accent)">
+          <circle cx="60" cy="110" r="3.5"/><circle cx="184" cy="92" r="3.5"/><circle cx="308" cy="102" r="3.5"/>
+          <circle cx="432" cy="66" r="3.5"/><circle cx="556" cy="85" r="3.5"/><circle cx="680" cy="77" r="3.5"/>
+        </g>
+        <g font-family="Inter, sans-serif" font-size="11" fill="var(--muted)" text-anchor="middle">
+          <text x="60" y="222">Jun</text><text x="184" y="222">Jul</text><text x="308" y="222">Aug</text>
+          <text x="432" y="222">Sep</text><text x="556" y="222">Oct</text><text x="680" y="222">Nov</text>
+        </g>
+      </svg>
+    </div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="card tile"><div class="eyebrow">Observation window</div><div class="big num">6 mo</div><div class="sub">Rolling, from recent uploads</div></div>
+      <div class="card tile"><div class="eyebrow">Income volatility</div><div class="big num">Low</div><div class="sub">Views cluster tightly above the floor</div></div>
+      <div class="card tile"><div class="eyebrow">Trajectory</div><div class="big num">+ Modest</div><div class="sub">Gentle upward drift, not a spike</div></div>
+    </div>
+  </section>
+
+  <!-- 04 -->
+  <section>
+    <div class="sechead"><span class="n">04</span><h2>Sustainable income floor</h2></div>
+    <p class="lead">We lend against the income the creator can <b>sustainably hold</b>, starting from the conservative
+      scenario and discounting because it is unverified.</p>
+    <div class="card floor">
+      <div class="flow">
+        <div class="step"><span>Typical month</span><b class="num">₹9.81L</b><small>Base take-home</small></div>
+        <div class="step"><span>Stressed month</span><b class="num">₹5.85L</b><small>Conservative scenario</small></div>
+        <div class="step final"><span>Sustainable floor (PSMI)</span><b class="num">₹5.22L</b><small>Lending basis · 57.4% confidence</small></div>
+      </div>
+      <div class="formula">
+        <code>₹5.85L <span class="dn">× 0.85</span> <span class="muted">(unverified-data discount)</span>
+        <span class="up">× 1.02</span> <span class="muted">(trajectory)</span>
+        <span class="up">× 1.03</span> <span class="muted">(engagement)</span>
+        × 1.00 <span class="muted">(consistency)</span> = ₹5.22L</code>
+        <div class="muted" style="margin-top:6px"><b style="color:var(--ink)">Confidence 57.4%</b> = 45% × 72% data coverage
+          + 30% × 0% income verification <em>(unverified)</em> + 25% × 100% income steadiness. Steadiness scores full because the
+          sampled recent uploads show low view-to-view volatility over the window — it is not a lifetime guarantee.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 -->
+  <section>
+    <div class="sechead"><span class="n">05</span><h2>Affordability &amp; repayment summary</h2></div>
+    <div class="grid3">
+      <div class="card tile"><div class="eyebrow">Max serviceable EMI</div><div class="big num">₹1.57L</div><div class="sub">30% of the ₹5.22L floor</div></div>
+      <div class="card tile"><div class="eyebrow">Affordable principal</div><div class="big num">₹16.7L</div><div class="sub">Reducing-balance PV @ 22% / 12 mo</div></div>
+      <div class="card tile"><div class="eyebrow">Recommended offer</div><div class="big num">₹8.0L</div><div class="sub">Floor &amp; confidence-sized; below the affordability ceiling</div></div>
+    </div>
+    <div class="formula" style="margin-top:12px">
+      <code>offer = min(PSMI ₹5.22L × 2.0 <span class="muted">[Band C multiple]</span>, affordable ₹16.7L) × 0.787 <span class="muted">[confidence]</span> = ₹8.22L → ₹8.0L</code>
+      <div class="muted" style="margin-top:6px">The Band-C multiple (2.0) is an illustrative lending-policy parameter; the confidence factor is
+        0.5 + 0.5 × 57.4% = 0.787; the risk-sized ₹8.22L is rounded down to ₹8.0L. These haircuts don't double-count:
+        the <b>stressed scenario</b> sets the income level, the <b>15% discount</b> reflects that income is unverified, the
+        <b>band multiple</b> is risk appetite on exposure, and the <b>confidence factor</b> reflects data completeness.</div>
+    </div>
+    <div class="card sens" style="margin-top:12px">
+      <table>
+        <thead><tr><th>Indicative repayment</th><th>Value</th></tr></thead>
+        <tbody>
+          <tr><td>Requested amount</td><td>₹10,00,000</td></tr>
+          <tr><td>Indicative offer</td><td>₹8,00,000</td></tr>
+          <tr><td>Interest rate</td><td>22% p.a. reducing balance</td></tr>
+          <tr><td>Tenure</td><td>12 months</td></tr>
+          <tr><td>Monthly EMI</td><td>~₹74,875</td></tr>
+          <tr><td>Total repayment</td><td>~₹8,98,500</td></tr>
+          <tr><td>Total interest</td><td>~₹98,500</td></tr>
+          <tr><td>Security</td><td>Unsecured (assumed)</td></tr>
+          <tr><td>Estimated FOIR</td><td>14.3%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card foir">
+      <div class="lbl"><span>EMI as a share of the sustainable floor</span><b class="num" style="color:var(--good)">14.3%</b></div>
+      <div class="bar"><i style="width:14.3%"></i><span class="cap" style="left:30%"></span></div>
+      <div class="lbl"><span>0%</span><span style="color:var(--crit)">30% policy ceiling</span></div>
+    </div>
+    <p class="lead" style="margin-top:10px">The requested ₹10L is within affordability but above the risk-sized offer on
+      unverified data; verified income <em>could</em> lift the floor and the offer — or could reveal lower earnings or existing
+      debt. Assumes no fees; if fees apply, the interest rate differs from the effective APR. Existing obligations assumed nil pending a bureau pull.</p>
+  </section>
+
+  <!-- 06 -->
+  <section>
+    <div class="sechead"><span class="n">06</span><h2>Repayment stress testing</h2><span class="add">New</span></div>
+    <p class="lead">A creator's income can drop on a shock — demonetisation, a lost sponsor, a viewership slump. We test the
+      EMI against the sustainable floor under income shocks. The ₹74,875 EMI is held constant.</p>
+    <div class="card prov">
+      <table>
+        <thead><tr><th>Income shock</th><th>Remaining floor</th><th>Stressed FOIR</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>No shock</td><td>₹5.22L</td><td>14.3%</td><td><span class="badge ok">Within policy</span></td></tr>
+          <tr><td>−20%</td><td>₹4.18L</td><td>17.9%</td><td><span class="badge ok">Within policy</span></td></tr>
+          <tr><td>−40%</td><td>₹3.13L</td><td>23.9%</td><td><span class="badge ok">Within policy</span></td></tr>
+          <tr><td>−50%</td><td>₹2.61L</td><td>28.7%</td><td><span class="badge warn">Near ceiling</span></td></tr>
+          <tr><td>−55%</td><td>₹2.35L</td><td>31.9%</td><td><span class="badge bad">Breach</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="lead" style="margin-top:10px">The facility stays inside the 30% FOIR ceiling until the sustainable floor falls
+      <b>~52%</b> — a wide buffer, because the loan was sized to the floor, not to headline income. Modelled shocks map to real
+      creator events (platform demonetisation, sponsor loss, a 50% view decline, account suspension, a production pause).</p>
+  </section>
+
+  <!-- 07 -->
+  <section>
+    <div class="sechead"><span class="n">07</span><h2>Risk signals &amp; Five Cs</h2></div>
+    <div class="grid3" style="margin-bottom:12px">
+      <div class="card tile"><div class="eyebrow">Audience sentiment</div><div class="big num">68<span style="font-size:.8rem;color:var(--muted)">/100</span></div><div class="sub">Comment sample — directional, not conclusive</div></div>
+      <div class="card tile"><div class="eyebrow">Brand deals</div><div class="big" style="font-size:1.05rem">Recurring</div><div class="sub">Paid integrations detected; recurring-paid status indicative</div></div>
+      <div class="card tile"><div class="eyebrow">Platform concentration</div><div class="big num">60%</div><div class="sub">Top-platform share of combined reach, weighted by active audience (subscriber-only ≈ 71%)</div></div>
+    </div>
+    <div class="card fivec">
+      <div class="cbar"><div>Capacity</div><div class="track"><i style="width:74%"></i></div><div class="v num">74</div></div>
+      <div class="cbar"><div>Character</div><div class="track"><i style="width:70%"></i></div><div class="v num">70</div></div>
+      <div class="cbar"><div>Conditions</div><div class="track"><i class="mid" style="width:58%"></i></div><div class="v num">58</div></div>
+      <div class="cbar"><div>Capital</div><div class="track"><i class="mid" style="width:50%"></i></div><div class="v num">50 <em>· unverified</em></div></div>
+      <div class="cbar"><div>Collateral</div><div class="track"><i class="lo" style="width:30%"></i></div><div class="v num">30 <em>· unsecured</em></div></div>
+    </div>
+  </section>
+
+  <!-- 08 -->
+  <section>
+    <div class="sechead"><span class="n">08</span><h2>Explainable credit score &amp; reason codes</h2></div>
+    <div class="reasons">
+      <div class="card rlist">
+        <h3><span class="dot" style="background:var(--good)"></span>Supporting the score</h3>
+        <ul>
+          <li><span>Income steadiness</span><em class="pts-pos">+22.0</em></li>
+          <li><span>Audience engagement / loyalty</span><em class="pts-pos">+19.0</em></li>
+          <li><span>Clean brand-safety screen</span><em class="pts-pos">+18.0</em></li>
+          <li><span>Operating history &amp; audience base</span><em class="pts-pos">+16.0</em></li>
+        </ul>
+      </div>
+      <div class="card rlist">
+        <h3><span class="dot" style="background:var(--crit)"></span>Pulling the score down</h3>
+        <ul>
+          <li><span>Unsecured — no collateral / guarantor</span><em class="pts-neg">−4.8</em></li>
+          <li><span>Single-platform revenue lean</span><em class="pts-neg">−3.5</em></li>
+        </ul>
+        <div class="rnote">Bureau and savings are <b>unavailable, not adverse</b> — held neutral, tightening confidence &amp;
+          limit rather than docking the score. The brand-safety credit is a modest positive signal, <b>not proof of
+          creditworthiness</b>: absence of detected issues is not evidence of their absence.</div>
+      </div>
+    </div>
+    <p class="lead" style="margin-top:10px">The 712 is a 300 baseline plus the weighted contribution of 11 pillars — income
+      durability (trajectory, engagement, consistency, concentration) carries the most weight, followed by character and
+      current strain. Codes above are the largest movers; the full pillar weights are available on request.</p>
+  </section>
+
+  <!-- 09 -->
+  <section>
+    <div class="sechead"><span class="n">09</span><h2>Loan purpose &amp; utilisation</h2><span class="add">New</span></div>
+    <p class="lead">A lender should see whether funds back income-generating activity. Illustrative allocation until the
+      applicant confirms actual purpose; all uses here are production-capacity investments, not consumption.</p>
+    <div class="card sens">
+      <table>
+        <thead><tr><th>Proposed utilisation</th><th>Amount</th></tr></thead>
+        <tbody>
+          <tr><td>Studio upgrade</td><td>₹3.0L</td></tr>
+          <tr><td>Equipment purchase</td><td>₹2.0L</td></tr>
+          <tr><td>Team expansion</td><td>₹2.0L</td></tr>
+          <tr><td>Content production</td><td>₹1.0L</td></tr>
+          <tr><td>Total</td><td>₹8.0L</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 10 -->
+  <section>
+    <div class="sechead"><span class="n">10</span><h2>Data provenance &amp; confidence</h2><span class="add">New</span></div>
+    <p class="lead">Every input is tagged by how it was obtained, so an underwriter can separate <b>observed</b>, <b>inferred</b>,
+      <b>assumed</b> and <b>verified</b> data. This is what makes the confidence score meaningful.</p>
+    <div class="card prov">
+      <table>
+        <thead><tr><th>Data point</th><th>Source</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>Subscribers</td><td>YouTube API</td><td><span class="badge ok">Simulated observation</span></td></tr>
+          <tr><td>Monthly views</td><td>Platform analytics</td><td><span class="badge ok">Simulated estimate</span></td></tr>
+          <tr><td>RPM</td><td>Model assumption</td><td><span class="badge warn">Assumed</span></td></tr>
+          <tr><td>Sponsorship frequency</td><td>Content detection</td><td><span class="badge warn">Inferred</span></td></tr>
+          <tr><td>Sponsorship pricing</td><td>Model assumption</td><td><span class="badge warn">Assumed</span></td></tr>
+          <tr><td>Affiliate income</td><td>Model assumption</td><td><span class="badge warn">Assumed</span></td></tr>
+          <tr><td>Team expenses</td><td>Bottom-up estimate</td><td><span class="badge warn">Assumed</span></td></tr>
+          <tr><td>Bank income</td><td>Account Aggregator</td><td><span class="badge pend">Pending</span></td></tr>
+          <tr><td>Credit obligations</td><td>Credit bureau</td><td><span class="badge pend">Pending</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="lead" style="margin-top:10px">Most income inputs are <b>assumed or inferred</b>, not observed facts — which is
+      exactly why the floor is discounted, the decision is REFER, and verification (below) is required.</p>
+  </section>
+
+  <!-- 11 -->
+  <section>
+    <div class="sechead"><span class="n">11</span><h2>Underwriter's recommendation</h2><span class="add">New</span></div>
+    <div class="card note">
+      <span class="rec">REFER · indicative ₹8.0L</span>
+      <p>Creator A presents a <b>credible, diversified earnings profile</b> with recurring sponsorships, affiliate income and
+        a steady view base clustered comfortably above the sustainable floor. Affordability is strong — the facility sits at a
+        14.3% FOIR and withstands a ~52% income shock before breaching policy. The constraint is <b>not</b> capacity but
+        <b>evidence</b>: income, identity and obligations are unverified, so the model sizes conservatively and refers rather
+        than approves. Subject to verification, lending policy and the amount requested, the facility could later be reviewed
+        for an increase — bounded by the ₹16.7L affordability ceiling — once income and identity are confirmed.</p>
+      <div class="cols">
+        <div><h4>Lender risk — illustrative ECL</h4>
+          <div class="ecl" style="padding:0;margin-top:2px">
+            <div><span>PD</span><b class="num">4%</b></div>
+            <div><span>LGD</span><b class="num">75%</b></div>
+            <div><span>EAD</span><b class="num">₹8L</b></div>
+            <div class="res"><span>Expected loss</span><b class="num">₹24,000</b></div>
+          </div>
+          <div class="rnote" style="margin-top:8px">ECL = PD × LGD × EAD. Assumed LGD and full principal as EAD —
+            a simplified demonstration, not a validated regulatory ECL.</div>
+        </div>
+        <div><h4>Decision rationale</h4>
+          <ul>
+            <li>Affordability &amp; shock-resilience: strong</li>
+            <li>Earnings diversification: strong</li>
+            <li>Income &amp; identity verification: absent</li>
+            <li>Collateral: none (unsecured)</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 12 -->
+  <section>
+    <div class="sechead"><span class="n">12</span><h2>Conditions precedent — the verification layer</h2></div>
+    <div class="card cp">
+      <p class="lead">This pre-screen runs on public data. To convert <b>provisional REFER → a real lending decision</b>,
+        each condition must be satisfied — exactly the rails a creator lender does not yet have, where regulated identity,
+        KYC and Account-Aggregator infrastructure plugs in.</p>
+      <div class="cplist">
+        <div class="cpitem"><div class="ix">1</div><div><b>Identity &amp; KYC</b><p>Verified person behind the channels; liveness, document &amp; PAN match.</p><span class="state">Pending</span></div></div>
+        <div class="cpitem"><div class="ix">2</div><div><b>Income via Account Aggregator</b><p>Consented bank-statement pull to replace the estimated floor with verified cash flow.</p><span class="state">Pending</span></div></div>
+        <div class="cpitem"><div class="ix">3</div><div><b>Credit-bureau history</b><p>Bureau pull for existing obligations, enquiries &amp; true FOIR.</p><span class="state">Pending</span></div></div>
+        <div class="cpitem"><div class="ix">4</div><div><b>Fraud, AML &amp; sanctions</b><p>Screening the applicant and account authenticity before disbursal.</p><span class="state">Pending</span></div></div>
+        <div class="cpitem"><div class="ix">5</div><div><b>Data-consent basis (DPDP)</b><p>Consent-governed capture replacing public data for the live decision.</p><span class="state">Pending</span></div></div>
+        <div class="cpitem"><div class="ix">6</div><div><b>Income corroboration</b><p>Platform payout statements matched against the modelled floor.</p><span class="state">Pending</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 13 -->
+  <section>
+    <div class="sechead"><span class="n">13</span><h2>Post-disbursement monitoring</h2><span class="add">Optional</span></div>
+    <p class="lead">Creator signals also enable <b>continuous</b> risk monitoring after disbursal, subject to consent — an early-warning
+      layer conventional underwriting lacks. Illustrative thresholds, pending validation.</p>
+    <div class="card prov">
+      <table>
+        <thead><tr><th>Monitoring signal</th><th>Example alert threshold</th></tr></thead>
+        <tbody>
+          <tr><td>Monthly views</td><td>Decline &gt; 30%</td></tr>
+          <tr><td>Upload inactivity</td><td>&gt; 30 days</td></tr>
+          <tr><td>Sponsorship activity</td><td>No integrations for 90 days</td></tr>
+          <tr><td>Estimated income floor</td><td>Falls below required repayment capacity</td></tr>
+          <tr><td>Platform monetisation</td><td>Suspension or demonetisation</td></tr>
+          <tr><td>Verified cash flow</td><td>Material deterioration</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="status-note">
+    <b>Model status.</b> An <b>expert-driven alternative credit risk model</b>, not a statistically validated scoring model —
+    weights, PD curve, RPM/cost constants and factors are a structured prior to be re-fit on real creator earnings and a
+    lender's repayment book. Treat the score, band, PD and income as provisional signals. Full pillar weights and formulae
+    are available on request.
+  </div>
+
+  <footer>
+    <b>FanZFolio · creditscore-v0.3.1-floor.</b> Illustrative sample for demonstration. "Creator A" is a representative
+    profile with example figures, not a real person or a lending decision. Income is transparent, reproducible arithmetic
+    from public-style signals with explicitly stated assumptions, pending Account-Aggregator verification. Not a credit-bureau
+    record, not a statement of regulatory compliance, not investment advice.
+  </footer>
+
+</div>
