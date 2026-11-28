@@ -278,9 +278,25 @@ def test_loan_options_cover_band_range_and_match_headline():
     r = score_creditworthiness(_strong())
     lo = r["loan_options"]
     months = [o["tenure_months"] for o in lo["options"]]
-    assert months == list(range(3, r["recommended_tenure_months"] + 1))
-    longest = lo["options"][-1]
-    assert longest["limit_inr"] == r["recommended_limit_inr"] and lo["apr"] == r["indicative_apr"]
+    assert months == list(range(3, 25)) and lo["max_tenure_months"] == 24
+    rec = next(o for o in lo["options"] if o["tenure_months"] == r["recommended_tenure_months"])
+    assert rec["limit_inr"] == r["recommended_limit_inr"] and lo["apr"] == r["indicative_apr"]
+    assert rec["beyond_recommended"] is False
+
+
+def test_longer_than_recommended_never_lends_more_only_lowers_instalment():
+    for f in (_strong(), _declining_star()):
+        r = score_creditworthiness(f)
+        if not r["loan_options"]:
+            continue
+        opts = r["loan_options"]["options"]
+        beyond = [o for o in opts if o["beyond_recommended"]]
+        assert beyond and all(o["tenure_months"] > r["recommended_tenure_months"] for o in beyond)
+        assert all(o["limit_inr"] <= r["recommended_limit_inr"] for o in beyond)
+        emis = [o["emi_inr"] for o in beyond]
+        assert emis == sorted(emis, reverse=True)                 # longer -> smaller instalment
+        interest = [o["interest_inr"] for o in beyond]
+        assert interest == sorted(interest)                       # ... and more interest
 
 
 def test_loan_option_instalment_is_real_emi_and_fits_the_floor():

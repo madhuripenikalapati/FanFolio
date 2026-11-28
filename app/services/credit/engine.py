@@ -82,7 +82,8 @@ _MAX_EMI_SHARE = 0.30            # new EMI alone ≤ 30% of SAFE floor
 _ABSOLUTE_LIMIT_CEILING_INR = 1_000_000
 _LIMIT_ROUND_TO_INR = 1_000
 
-_MIN_TENURE_MONTHS = 3           # shortest loan offered; the band sets the longest
+_MIN_TENURE_MONTHS = 3           # shortest loan offered
+_MAX_TENURE_MONTHS = 24          # longest a lender may choose; the band sets the RECOMMENDED length
 
 _MIN_PSMI_INR = 8_000            # a floor this low can't service any meaningful loan
 _THIN_FILE_CONFIDENCE = 45.0
@@ -273,21 +274,32 @@ def _emi(principal: float, apr: float, months: int) -> float:
 
 
 def _loan_options(band: str, f: CreditFeatures, psmi_inr: float, floor_confidence: float) -> dict | None:
-    """The same loan sized at every length the band allows, shortest to longest.
+    """The same loan sized at every length a lender may choose, shortest to longest.
 
-    A shorter loan means a bigger instalment, and the instalment must still fit
-    inside the safe floor — so the most we'd lend can be lower at short lengths.
-    The band's own tenure is the longest offered: a weaker band gets a shorter
-    loan because income is harder to predict further out.
+    Up to the band's recommended length: a shorter loan means a bigger instalment,
+    and the instalment must still fit inside the safe floor — so the most we'd
+    lend can be lower at short lengths.
+
+    Beyond the recommended length (a weaker band gets a shorter recommendation,
+    because income is harder to predict further out) the lender may still stretch
+    the loan, but the amount never rises above the recommended-length limit: a
+    longer loan only makes each instalment smaller, at the cost of more interest.
+    Those options are marked `beyond_recommended`.
     """
-    longest = _BAND_TENURE_MONTHS[band]
-    if longest < _MIN_TENURE_MONTHS:
+    recommended = _BAND_TENURE_MONTHS[band]
+    if recommended < _MIN_TENURE_MONTHS:
         return None
     apr = _BAND_APR[band]
-    options = []
-    for months in range(_MIN_TENURE_MONTHS, longest + 1):
+
+    def limit_at(months: int) -> int:
         afford = _affordability(f, psmi_inr, months, apr)
-        limit = _recommended_limit_inr(band, psmi_inr, afford, floor_confidence)
+        return _recommended_limit_inr(band, psmi_inr, afford, floor_confidence)
+
+    recommended_limit = limit_at(recommended)
+    options = []
+    for months in range(_MIN_TENURE_MONTHS, max(recommended, _MAX_TENURE_MONTHS) + 1):
+        beyond = months > recommended
+        limit = min(limit_at(months), recommended_limit) if beyond else limit_at(months)
         emi = _emi(limit, apr, months)
         options.append({
             "tenure_months": months,
@@ -296,9 +308,11 @@ def _loan_options(band: str, f: CreditFeatures, psmi_inr: float, floor_confidenc
             "total_repayment_inr": round(emi * months),
             "interest_inr": round(emi * months - limit),
             "emi_share_of_floor_pct": round(emi / psmi_inr * 100.0, 1) if psmi_inr > 0 else None,
+            "beyond_recommended": beyond,
         })
-    return {"apr": apr, "recommended_tenure_months": longest,
-            "max_emi_inr": _affordability(f, psmi_inr, longest, apr)["max_emi_inr"],
+    return {"apr": apr, "recommended_tenure_months": recommended,
+            "max_tenure_months": options[-1]["tenure_months"],
+            "max_emi_inr": _affordability(f, psmi_inr, recommended, apr)["max_emi_inr"],
             "options": options}
 
 
