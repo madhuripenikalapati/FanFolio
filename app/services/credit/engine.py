@@ -82,6 +82,8 @@ _MAX_EMI_SHARE = 0.30            # new EMI alone ≤ 30% of SAFE floor
 _ABSOLUTE_LIMIT_CEILING_INR = 1_000_000
 _LIMIT_ROUND_TO_INR = 1_000
 
+_MIN_TENURE_MONTHS = 3           # shortest loan offered; the band sets the longest
+
 _MIN_PSMI_INR = 8_000            # a floor this low can't service any meaningful loan
 _THIN_FILE_CONFIDENCE = 45.0
 
@@ -262,6 +264,44 @@ def _recommended_limit_inr(band: str, psmi_inr: float, afford: dict, floor_confi
     return int(round(limit / _LIMIT_ROUND_TO_INR) * _LIMIT_ROUND_TO_INR)
 
 
+def _emi(principal: float, apr: float, months: int) -> float:
+    """Monthly instalment on a standard reducing-balance loan."""
+    if principal <= 0 or months <= 0:
+        return 0.0
+    r = apr / 12.0
+    return principal * r / (1.0 - (1.0 + r) ** (-months)) if r > 0 else principal / months
+
+
+def _loan_options(band: str, f: CreditFeatures, psmi_inr: float, floor_confidence: float) -> dict | None:
+    """The same loan sized at every length the band allows, shortest to longest.
+
+    A shorter loan means a bigger instalment, and the instalment must still fit
+    inside the safe floor — so the most we'd lend can be lower at short lengths.
+    The band's own tenure is the longest offered: a weaker band gets a shorter
+    loan because income is harder to predict further out.
+    """
+    longest = _BAND_TENURE_MONTHS[band]
+    if longest < _MIN_TENURE_MONTHS:
+        return None
+    apr = _BAND_APR[band]
+    options = []
+    for months in range(_MIN_TENURE_MONTHS, longest + 1):
+        afford = _affordability(f, psmi_inr, months, apr)
+        limit = _recommended_limit_inr(band, psmi_inr, afford, floor_confidence)
+        emi = _emi(limit, apr, months)
+        options.append({
+            "tenure_months": months,
+            "limit_inr": limit,
+            "emi_inr": round(emi),
+            "total_repayment_inr": round(emi * months),
+            "interest_inr": round(emi * months - limit),
+            "emi_share_of_floor_pct": round(emi / psmi_inr * 100.0, 1) if psmi_inr > 0 else None,
+        })
+    return {"apr": apr, "recommended_tenure_months": longest,
+            "max_emi_inr": _affordability(f, psmi_inr, longest, apr)["max_emi_inr"],
+            "options": options}
+
+
 def _reason_codes(contributions: list[dict]) -> dict[str, list[dict]]:
     adverse = sorted((c for c in contributions if c["centered_contribution"] < 0),
                      key=lambda c: c["centered_contribution"])
@@ -370,9 +410,11 @@ def score_creditworthiness(
     # ── 5. Limit / pricing ───────────────────────────────────────────────────
     if decision == "DECLINE" or income_not_established:
         limit_inr, apr, tenure_out = 0, None, 0     # no loan can be sized yet
+        loan_options = None
     else:
         limit_inr = _recommended_limit_inr(band, psmi, afford, floor_confidence)
         apr, tenure_out = _BAND_APR[band], tenure
+        loan_options = _loan_options(band, f, psmi, floor_confidence) if limit_inr > 0 else None
 
     amount_assessment = None
     if requested_amount_inr is not None:
@@ -415,6 +457,7 @@ def score_creditworthiness(
         "recommended_limit_inr": limit_inr,
         "indicative_apr": apr,
         "recommended_tenure_months": tenure_out,
+        "loan_options": loan_options,                # the loan at each allowed length
         "currency": {"display": "INR", "inr_per_usd": INR_PER_USD},
         "amount_assessment": amount_assessment,
         "five_c_scores": five_c_scores,

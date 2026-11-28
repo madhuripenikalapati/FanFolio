@@ -76,6 +76,9 @@ class CreditScoreResponse(BaseModel):
     recommended_limit_inr: int
     indicative_apr: float | None
     recommended_tenure_months: int
+    loan_options: dict[str, Any] | None = None      # the loan at each allowed length
+    assessment_basis: str | None = None
+    provisional: bool | None = None
     currency: dict[str, Any]
     amount_assessment: dict[str, Any] | None
     five_c_scores: dict[str, Any]

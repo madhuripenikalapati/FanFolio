@@ -270,3 +270,40 @@ def pytest_approx(x, tol=3):
     class _A:
         def __eq__(self, other): return abs(other - x) <= tol
     return _A()
+
+
+# ── loan options: the same loan at every length the band allows ──────────────
+
+def test_loan_options_cover_band_range_and_match_headline():
+    r = score_creditworthiness(_strong())
+    lo = r["loan_options"]
+    months = [o["tenure_months"] for o in lo["options"]]
+    assert months == list(range(3, r["recommended_tenure_months"] + 1))
+    longest = lo["options"][-1]
+    assert longest["limit_inr"] == r["recommended_limit_inr"] and lo["apr"] == r["indicative_apr"]
+
+
+def test_loan_option_instalment_is_real_emi_and_fits_the_floor():
+    r = score_creditworthiness(_strong())
+    lo = r["loan_options"]
+    for o in lo["options"]:
+        n, p, rate = o["tenure_months"], o["limit_inr"], lo["apr"] / 12
+        expected = p * rate / (1 - (1 + rate) ** -n)
+        assert abs(o["emi_inr"] - expected) <= 1
+        assert o["emi_inr"] <= lo["max_emi_inr"] + 0.01 * lo["max_emi_inr"] + 100   # limit rounds to ₹1,000
+        assert abs(o["total_repayment_inr"] - o["emi_inr"] * n) <= n
+        assert o["interest_inr"] >= 0
+
+
+def test_shorter_loan_never_lends_more():
+    opts = score_creditworthiness(_strong())["loan_options"]["options"]
+    limits = [o["limit_inr"] for o in opts]
+    assert limits == sorted(limits)
+
+
+def test_no_loan_options_when_no_loan_is_sized():
+    declined = score_creditworthiness(CreditFeatures(identity_verified=True, fraud_flag_count=1,
+                                                     monthly_income_usd_p10=3000, monthly_income_usd_p50=4000))
+    unsized = score_creditworthiness(CreditFeatures(identity_verified=True, data_confidence=60,
+                                                    monthly_income_usd_p10=45, monthly_income_usd_p50=195))
+    assert declined["loan_options"] is None and unsized["loan_options"] is None
