@@ -211,3 +211,42 @@ def test_full_evidence_leaves_conservative_unweighted():
     assert inc["evidence"]["longform_weight"] == 1.0
     assert inc["scenarios"]["conservative_inr"] == inc["evidence"]["conservative_before_weighting_inr"]
     assert inc["coverage"] == "reasonable"
+
+
+# ── Instagram brand posts as an income stream ────────────────────────────────
+
+def _ig(per_month: float = 2.0, seen: int = 4, views: int = 1_000_000, posts_pm: float = 12.0) -> dict:
+    return {"available": True, "sponsored_per_month": per_month, "sponsored_seen": seen,
+            "views_per_sponsored_post": views, "posts_per_month": posts_pm, "posts_in_window": 20,
+            "window_days": 50.0, "views_basis": "median plays of their recent reels", "brands": ["A"]}
+
+
+def test_instagram_stream_reconciles_and_adds_to_gross():
+    data = _channel_data(_weekly_longform())                       # India, not regional -> ₹200 per 1000 views
+    without = estimate_personal_income(data, "entertainment", _brands(), now=NOW)
+    with_ig = estimate_personal_income(data, "entertainment", _brands(), now=NOW, instagram=_ig())
+    ig = with_ig["streams"]["instagram"]
+    assert ig["price_per_post_inr"] == 200_000 and ig["base_inr"] == 400_000    # 2/mo × 1M views × ₹200/1000
+    assert with_ig["gross_business_inr"] == pytest.approx(without["gross_business_inr"] + 400_000, abs=3)
+    assert with_ig["platforms_priced"] == ["youtube", "instagram"]
+    assert "instagram" not in without["streams"] and without["platforms_priced"] == ["youtube"]
+    s = with_ig["streams"]
+    gross = sum(s[k]["base_inr"] for k in ("adsense", "sponsorship", "affiliate", "instagram"))
+    take_home = gross - with_ig["operating_cost"]["monthly_opex_inr"] - with_ig["tax"]["monthly_inr"]["base"]
+    assert with_ig["scenarios"]["base_inr"] == pytest.approx(take_home, abs=4)
+
+
+def test_one_instagram_deal_cannot_carry_the_floor():
+    data = _channel_data(_weekly_longform())
+    full = estimate_personal_income(data, "entertainment", _brands(), now=NOW, instagram=_ig(seen=4))
+    thin = estimate_personal_income(data, "entertainment", _brands(), now=NOW, instagram=_ig(seen=1))
+    assert full["scenarios"]["base_inr"] == thin["scenarios"]["base_inr"]            # the estimate is the same
+    assert thin["scenarios"]["conservative_inr"] < full["scenarios"]["conservative_inr"]
+    assert thin["evidence"]["instagram_weight"] == 0.25 and thin["coverage"] == "partial"
+
+
+def test_unavailable_instagram_changes_nothing():
+    data = _channel_data(_weekly_longform())
+    a = estimate_personal_income(data, "tech", _brands(), now=NOW)
+    b = estimate_personal_income(data, "tech", _brands(), now=NOW, instagram={"available": False})
+    assert a == b

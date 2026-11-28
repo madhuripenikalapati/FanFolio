@@ -69,4 +69,69 @@ def test_scope_flags_public_figures():
 
 def test_scope_youtube_first_creator_is_covered():
     s = estimate_scope({"youtube": 5_000_000, "instagram": 300_000}, "youtube_first", "x")
-    assert s == {"covers": "youtube_only", "main_income_elsewhere": False, "reasons": []}
+    assert s == {"covers": "youtube_only", "priced_platforms": ["youtube"],
+                 "main_income_elsewhere": False, "reasons": []}
+
+
+def test_scope_instagram_audience_is_covered_once_instagram_is_priced():
+    aud = {"youtube": 1_290_000, "instagram": 5_004_050}
+    s = estimate_scope(aud, "instagram_first", "x", priced=["youtube", "instagram"])
+    assert s["main_income_elsewhere"] is False and s["covers"] == "youtube_and_instagram"
+    # a TV presenter still earns mainly outside her own channels
+    s2 = estimate_scope(aud, "media_personality", "TV presenter", priced=["youtube", "instagram"])
+    assert s2["main_income_elsewhere"] is True and s2["reasons"] == ["TV presenter"]
+
+
+# ── Instagram brand activity ─────────────────────────────────────────────────
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from app.services.credit import instagram_signals as igs  # noqa: E402
+
+IG_NOW = datetime(2026, 11, 28, tzinfo=timezone.utc)
+
+
+def _post(days_ago: float, plays: int = 0, likes: int = 1000, caption: str = "", **extra) -> dict:
+    return {"timestamp": (IG_NOW - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "videoPlayCount": plays or None, "likesCount": likes, "caption": caption, **extra}
+
+
+def test_observe_rates_come_from_the_sample_window():
+    posts = [_post(d, plays=1_000_000) for d in (1, 10, 20, 30, 40, 60)]          # 6 posts in 60 days
+    o = igs.observe(posts, {0: "A", 2: "B", 5: "A"}, IG_NOW)                      # 3 judged paid
+    assert o["available"] and o["window_days"] == 60.0
+    assert o["posts_per_month"] == 3.0 and o["sponsored_per_month"] == 1.5
+    assert o["sponsored_seen"] == 3 and o["brands"] == ["A", "B"]
+    assert o["views_per_sponsored_post"] == 1_000_000
+
+
+def test_observe_uses_all_reels_when_few_sponsored_have_plays_and_likes_as_last_resort():
+    posts = [_post(1, plays=400_000), _post(5, plays=800_000), _post(9, plays=600_000), _post(20, likes=50_000)]
+    o = igs.observe(posts, {3: "Brand"}, IG_NOW)                                  # the paid post is a photo
+    assert o["views_per_sponsored_post"] == 600_000 and "recent reels" in o["views_basis"]
+    photos = [_post(d, likes=20_000) for d in (1, 5, 9)]
+    o2 = igs.observe(photos, {0: "Brand"}, IG_NOW)
+    assert o2["views_per_sponsored_post"] == 200_000 and "likes" in o2["views_basis"]
+
+
+def test_too_few_posts_is_unavailable():
+    assert igs.observe([_post(1), _post(2)], {}, IG_NOW)["available"] is False
+
+
+def test_activity_counts_instagram_label_and_ignores_pinned(monkeypatch):
+    posts = [_post(1, plays=500_000), _post(3, plays=500_000, paidPartnership=True),
+             _post(8, plays=500_000), _post(900, plays=9_000_000, isPinned=True)]
+    async def fake_read(creator, ps, timeout):
+        assert len(ps) == 3                       # the pinned post is dropped before reading
+        return {0: "ShopX"}
+    monkeypatch.setattr(igs, "_read_posts", fake_read)
+    o = asyncio.run(igs.instagram_brand_activity({"recent_media": posts}, "X", now=IG_NOW))
+    assert o["sponsored_seen"] == 2 and o["window_days"] == 8.0
+
+
+def test_activity_unavailable_when_posts_cannot_be_read(monkeypatch):
+    async def fake_read(creator, ps, timeout):
+        return None
+    monkeypatch.setattr(igs, "_read_posts", fake_read)
+    posts = [_post(d, plays=1) for d in (1, 2, 3)]
+    assert asyncio.run(igs.instagram_brand_activity({"recent_media": posts}, "X", now=IG_NOW))["available"] is False

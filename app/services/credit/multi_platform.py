@@ -19,6 +19,8 @@ from typing import Any
 from app.services.collectors import apify
 from app.services.credit.handle_discovery import discover_handles
 from app.services.credit.income_estimate import estimate_income
+from app.services.credit.income_model import INR_PER_USD, estimate_personal_income
+from app.services.credit.instagram_signals import instagram_brand_activity
 from app.services.credit.youtube_signals import features_from_youtube
 
 _INR_PER_USD = 83.0
@@ -69,7 +71,7 @@ async def features_from_creator(
         _safe(apify.collect_tiktok(tiktok), 25) if tiktok else _noop(),
         _safe(apify.collect_twitter(summary.get("channel") or "", twitter), 20) if twitter else _noop(),
         # full IG scrape (followers + engagement) so we can compare health, not just reach
-        _safe(apify.collect_instagram(instagram), 55) if instagram else _noop(),
+        _safe(apify.collect_instagram(instagram), 75) if instagram else _noop(),
     )
 
     # The full Instagram scrape is slow and sometimes times out. Follower count is
@@ -150,13 +152,35 @@ async def features_from_creator(
         "skipped": skipped,
     }
 
+    # Instagram brand posts. For many creators this, not YouTube, is the main income.
+    # Read how often they post paid promotions and how many people see them, then
+    # re-run the same income arithmetic with that added as a stream.
+    # (Read at the same time as the LLM + web cross-check below, to save time.)
+    have_posts = isinstance(ig_data, dict) and bool(ig_data.get("recent_media"))
+    adsense_usd = ((summary.get("income_estimate") or {}).get("streams", {})
+                   .get("adsense", {}).get("base_inr", 0)) / _INR_PER_USD
+    ig_activity, llm = await asyncio.gather(
+        _safe(instagram_brand_activity(ig_data, summary.get("channel") or youtube_handle), 20)
+        if have_posts else _noop(),
+        _safe(estimate_income(summary, adsense_usd), 22),
+    )
+    raw = base.get("_inputs")
+    if raw and isinstance(ig_activity, dict) and ig_activity.get("available"):
+        income = estimate_personal_income(raw["data"], raw["niche"], raw["brands"], instagram=ig_activity)
+        features.monthly_income_usd_p10 = round(income["low_inr"] / INR_PER_USD, 2)
+        features.monthly_income_usd_p50 = round(income["mid_inr"] / INR_PER_USD, 2)
+        features.monthly_income_usd_p90 = round(income["high_inr"] / INR_PER_USD, 2)
+        summary["income_estimate"] = income
+        summary["estimated_monthly_income_usd"] = round(income["mid_inr"] / INR_PER_USD, 2)
+    elif instagram and summary.get("income_estimate"):
+        summary["income_estimate"]["unquantified_streams"].insert(
+            0, "Instagram brand posts (their posts could not be read this time)")
+
     # Income NUMBERS come only from the deterministic model in features_from_youtube.
     # The LLM + web read is kept for what public metrics can't see — creator type
     # (e.g. founder with company income) and streams that exist but can't be sized.
     # Its own rupee figures are kept as a labelled cross-check and never feed the score.
     inc = summary.get("income_estimate")
-    gross_adsense_usd = (inc or {}).get("streams", {}).get("adsense", {}).get("base_inr", 0) / _INR_PER_USD
-    llm = await _safe(estimate_income(summary, gross_adsense_usd), 22)
     if inc and isinstance(llm, dict) and llm.get("available"):
         inc["creator_type"] = llm.get("creator_type")
         inc["classification_reason"] = llm.get("classification_reason")
@@ -166,7 +190,8 @@ async def features_from_creator(
                                  "note": "LLM + web estimate, for comparison only. Not used in the score."}
 
     if inc:
-        inc["scope"] = estimate_scope(active, inc.get("creator_type"), inc.get("classification_reason"))
+        inc["scope"] = estimate_scope(active, inc.get("creator_type"), inc.get("classification_reason"),
+                                      priced=inc.get("platforms_priced") or ["youtube"])
         if inc["scope"]["main_income_elsewhere"]:
             inc["coverage"] = "partial"
 
@@ -174,18 +199,23 @@ async def features_from_creator(
 
 
 def estimate_scope(audiences: dict[str, int], creator_type: str | None,
-                   classification_reason: str | None) -> dict[str, Any]:
-    """What the income estimate covers. It is built from YouTube alone, so say
-    plainly when YouTube is evidently not where this person mainly earns — a low
-    figure then means "we can't see their income", not "their income is low"."""
+                   classification_reason: str | None, priced: list[str] | None = None) -> dict[str, Any]:
+    """What the income estimate covers. It is built only from the platforms we can
+    price, so say plainly when the person evidently earns mainly somewhere else —
+    a low figure then means "we can't see their income", not "their income is low"."""
+    priced = priced or ["youtube"]
     reasons: list[str] = []
     primary = max(audiences, key=audiences.get) if audiences else "youtube"
-    if primary != "youtube":
+    if primary not in priced:
         reasons.append(f"Their largest audience is on {primary.capitalize()} "
                        f"({audiences[primary]:,} followers vs {audiences.get('youtube', 0):,} on YouTube)")
-    if creator_type and creator_type != "youtube_first":
+    # a creator whose own channels are their business is covered once those channels are priced
+    covered_types = {"youtube_first"} | ({"instagram_first"} if "instagram" in priced else set())
+    if creator_type and creator_type not in covered_types:
         reasons.append(classification_reason or f"Classified as {creator_type.replace('_', ' ')}")
-    return {"covers": "youtube_only", "main_income_elsewhere": bool(reasons), "reasons": reasons}
+    return {"covers": "_and_".join(priced) + "_only" if len(priced) == 1 else "_and_".join(priced),
+            "priced_platforms": priced,
+            "main_income_elsewhere": bool(reasons), "reasons": reasons}
 
 
 async def _noop():

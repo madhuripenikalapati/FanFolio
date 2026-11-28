@@ -49,6 +49,7 @@ INR_PER_USD = 83.0
 _SHORT_MAX_SECONDS = 180
 _MATURE_DAYS = 7               # per-video view estimates are noisy before this
 _FULL_EVIDENCE_VIDEOS = 8      # videos of a format needed for its income to count fully in the floor
+_FULL_EVIDENCE_DEALS = 4       # sponsored Instagram posts seen for that income to count fully
 
 # ── Back-catalogue views ──
 # A month's channel views = this month's uploads in their first 30 days PLUS the
@@ -219,11 +220,14 @@ def _tier(subscribers: int) -> str:
 
 
 def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | None,
-                             now: datetime | None = None) -> dict:
+                             now: datetime | None = None, instagram: dict | None = None) -> dict:
     """
     Deterministic monthly PERSONAL take-home income from public signals.
 
     `data` is the raw youtube collector output (channel + metrics + recent_videos).
+    `instagram` (optional) is the observed brand activity from `instagram_signals`
+    (sponsored posts per month, views per sponsored post); when given, Instagram
+    brand posts are priced as a further income stream.
     Returns an auditable breakdown with conservative/base/strong take-home scenarios.
     """
     now = now or datetime.now(timezone.utc)
@@ -263,9 +267,20 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
 
     aff_share = _AFFILIATE_SHARE.get(niche, _AFFILIATE_DEFAULT)
 
+    # ---- Instagram brand posts: sponsored posts/month x price per post ----
+    #      Priced the same way as a YouTube integration: expected views x the regional
+    #      rate per 1000 views. That sits at the low end of published Indian rate
+    #      cards, which is the right side to err on for a lender.
+    ig = instagram if (instagram or {}).get("available") else None
+    ig_posts_pm = float(ig["sponsored_per_month"]) if ig else 0.0
+    ig_views = float(ig["views_per_sponsored_post"]) if ig else 0.0
+    ig_price = ig_views / 1000.0 * price_per_k
+    ig_typ = ig_posts_pm * ig_price
+
     # How much of each format's income the floor may rely on, from the sample size behind it.
     lf_evidence = min(1.0, fs["longform_count"] / _FULL_EVIDENCE_VIDEOS)
     sh_evidence = min(1.0, fs["shorts_count"] / _FULL_EVIDENCE_VIDEOS)
+    ig_evidence = min(1.0, ig["sponsored_seen"] / _FULL_EVIDENCE_DEALS) if ig else 0.0
 
     def month(lf_v: float, sh_v: float, sponsor_mult: float, opex: float,
               rate_scale: float = 1.0) -> dict[str, float]:
@@ -276,18 +291,20 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
         ad = ad_lf + ad_sh
         sp = sponsor_typ * sponsor_mult * rate_scale     # integrations ride on long-form
         af = ad * aff_share
-        gross = ad + sp + af
+        ig_gross = ig_typ * sponsor_mult * rate_scale    # deal flow moves the same way on Instagram
+        gross = ad + sp + af + ig_gross
         net = max(0.0, gross - opex)
         tax = _monthly_tax(net, india)
         return {"longform_views": lf_views, "shorts_views": sh_views, "adsense": ad,
-                "sponsorship": sp, "affiliate": af, "gross": gross, "opex": opex,
+                "sponsorship": sp, "affiliate": af, "instagram": ig_gross, "gross": gross, "opex": opex,
                 "tax": tax, "take_home": net - tax,
                 "longform_gross": ad_lf * (1 + aff_share) + sp, "shorts_gross": ad_sh * (1 + aff_share)}
 
     # ---- bottom-up operating cost: production scales with output; the creator is not a cost ----
     # Sized on a TYPICAL month and held fixed — costs don't fall in a bad month
     # (operating leverage is real downside). Capped at a share of typical gross.
-    production = (lf_pm / _LONGFORM_PER_EDITOR + sh_pm / _SHORTS_PER_EDITOR) * _EDITOR_SALARY_INR
+    ig_all_posts_pm = float(ig["posts_per_month"]) if ig else 0.0
+    production = (lf_pm / _LONGFORM_PER_EDITOR + (sh_pm + ig_all_posts_pm) / _SHORTS_PER_EDITOR) * _EDITOR_SALARY_INR
     overhead = _FIXED_OVERHEAD_BY_TIER_INR.get(tier, _FIXED_OVERHEAD_BY_TIER_INR["mid"])
     typical_gross = month(lf_typ, sh_typ, 1.0, 0.0)["gross"]
     opex = min(production + overhead, _MAX_COST_SHARE * typical_gross)
@@ -295,13 +312,16 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
 
     bad = month(lf_bad, sh_bad, _SPONSOR_BAD_MONTH, opex)
     # Evidence factor: each format's share of the bad month's gross x its evidence weight.
-    evidence_factor = ((bad["longform_gross"] * lf_evidence + bad["shorts_gross"] * sh_evidence)
-                       / bad["gross"]) if bad["gross"] > 0 else 0.0
+    evidence_factor = ((bad["longform_gross"] * lf_evidence + bad["shorts_gross"] * sh_evidence
+                        + bad["instagram"] * ig_evidence) / bad["gross"]) if bad["gross"] > 0 else 0.0
     conservative = bad["take_home"] * evidence_factor
     base = month(lf_typ, sh_typ, 1.0, opex)
     good = month(lf_good, sh_good, _SPONSOR_GOOD_MONTH, opex)
     rate_lo = month(lf_typ, sh_typ, 1.0, opex, rate_scale=1 - _RPM_RANGE)
     rate_hi = month(lf_typ, sh_typ, 1.0, opex, rate_scale=1 + _RPM_RANGE)
+
+    def r(x: float) -> int:
+        return int(round(x))
 
     unquantified = ["Undisclosed / private sponsorships", "Memberships & Super Thanks (no public data)"]
     if not detected:
@@ -313,10 +333,23 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
 
     evidence_full = (lf_evidence == 1.0 or not fs["longform_count"]) and \
         (sh_evidence == 1.0 or not fs["shorts_count"])
+    if ig and ig_evidence < 1.0 and ig_typ > 0:
+        evidence_full = False
     coverage = "reasonable" if evidence_full and country else "partial"
 
-    def r(x: float) -> int:
-        return int(round(x))
+    streams_extra: dict[str, Any] = {}
+    if ig:
+        streams_extra["instagram"] = {
+            "base_inr": r(base["instagram"]), "low_inr": r(bad["instagram"]), "high_inr": r(good["instagram"]),
+            "sponsored_posts_per_month": round(ig_posts_pm, 2), "sponsored_posts_seen": ig["sponsored_seen"],
+            "posts_in_sample": ig.get("posts_in_window"), "sample_days": ig.get("window_days"),
+            "views_per_sponsored_post": r(ig_views), "views_basis": ig.get("views_basis"),
+            "price_per_post_inr": r(ig_price), "rate_inr_per_1000_views": price_per_k, "rate_region": region_key,
+            "brands": ig.get("brands") or [],
+            "basis": (f"{ig_posts_pm:.1f}/mo × ₹{r(ig_price):,} "
+                      f"(₹{price_per_k:g} per 1000 views × {r(ig_views):,} views)")
+            if ig_posts_pm else "No paid brand posts seen in recent Instagram posts",
+        }
 
     return {
         "available": True,
@@ -326,6 +359,8 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
         "scenarios": {"conservative_inr": r(conservative), "base_inr": r(base["take_home"]),
                       "strong_inr": r(good["take_home"])},
         "evidence": {"longform_weight": round(lf_evidence, 3), "shorts_weight": round(sh_evidence, 3),
+                     "instagram_weight": round(ig_evidence, 3) if ig else None,
+                     "full_weight_at_deals": _FULL_EVIDENCE_DEALS,
                      "full_weight_at_videos": _FULL_EVIDENCE_VIDEOS,
                      "evidence_factor": round(evidence_factor, 4),
                      "conservative_before_weighting_inr": r(bad["take_home"]),
@@ -368,10 +403,12 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
             "affiliate": {"base_inr": r(base["affiliate"]), "low_inr": r(bad["affiliate"]),
                           "high_inr": r(good["affiliate"]), "share_of_adsense": aff_share,
                           "basis": f"{aff_share:.0%} of AdSense ({niche} niche)"},
+            **streams_extra,
         },
+        "platforms_priced": ["youtube", "instagram"] if ig else ["youtube"],
         "operating_cost": {"monthly_opex_inr": r(opex), "production_inr": r(production),
                            "overhead_inr": r(overhead), "capped_at_share_of_gross": cost_capped,
-                           "basis": (f"({lf_pm:.1f} long-form/{_LONGFORM_PER_EDITOR:g} + {sh_pm:.1f} Shorts/"
+                           "basis": (f"({lf_pm:.1f} long-form/{_LONGFORM_PER_EDITOR:g} + {sh_pm + ig_all_posts_pm:.1f} Shorts and posts/"
                                      f"{_SHORTS_PER_EDITOR:g}) editors × ₹{_EDITOR_SALARY_INR:,.0f} + "
                                      f"₹{overhead:,.0f} {tier}-tier overhead"
                                      + (f", capped at {_MAX_COST_SHARE:.0%} of gross" if cost_capped else "")),

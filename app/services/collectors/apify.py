@@ -66,27 +66,18 @@ async def collect_instagram(instagram_username: str | None = None) -> dict:
 
     async with httpx.AsyncClient() as client:
         try:
-            # First call: profile details (includes followersCount + latestPosts)
-            details = await _run_actor(
-                client,
-                settings.apify_actor_instagram,
-                {
-                    "directUrls": [f"https://www.instagram.com/{instagram_username}/"],
-                    "resultsType": "details",
-                },
+            # Profile details (followers) and recent posts (engagement, brand posts)
+            # are two actor runs. Run them together: one after the other took ~50s
+            # and regularly ran past the caller's time limit.
+            url = f"https://www.instagram.com/{instagram_username}/"
+            details, post_items = await asyncio.gather(
+                _run_actor(client, settings.apify_actor_instagram,
+                           {"directUrls": [url], "resultsType": "details"}),
+                _run_actor(client, settings.apify_actor_instagram,
+                           {"directUrls": [url], "resultsType": "posts",
+                            "resultsLimit": 30}),   # ~2 months for a daily poster: enough to see brand-post frequency
             )
             profile = details[0] if details else {}
-
-            # Second call: recent posts for engagement metrics
-            post_items = await _run_actor(
-                client,
-                settings.apify_actor_instagram,
-                {
-                    "directUrls": [f"https://www.instagram.com/{instagram_username}/"],
-                    "resultsType": "posts",
-                    "resultsLimit": 20,
-                },
-            )
             posts = [p for p in (post_items or []) if "error" not in p]
             return _parse_instagram(instagram_username, profile, posts)
         except Exception as e:
@@ -165,7 +156,7 @@ def _parse_instagram(username: str, profile: dict, posts: list[dict]) -> dict:
         "followers_count": followers,
         "follows_count": follows,
         "media_count": media_count,
-        "recent_media": posts[:20],
+        "recent_media": posts[:30],
         "metrics": {
             "avg_likes": round(avg_likes),
             "avg_comments": round(avg_comments),

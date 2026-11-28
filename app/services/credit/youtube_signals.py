@@ -179,4 +179,7 @@ async def features_from_youtube(handle: str) -> dict[str, Any]:
         "note": ("Income is a bottom-up estimate of personal take-home (AdSense + sponsorships + "
                  "affiliate − costs − tax) from public data, not verified. Pre-screen only."),
     }
-    return {"features": features, "summary": summary}
+    # `_inputs` lets a caller re-run the income arithmetic with more evidence
+    # (e.g. Instagram brand posts) without fetching YouTube again. Not part of the API.
+    return {"features": features, "summary": summary,
+            "_inputs": {"data": data, "niche": niche["niche"], "brands": brands}}
