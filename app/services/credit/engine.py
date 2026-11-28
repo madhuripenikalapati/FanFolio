@@ -310,9 +310,26 @@ def _loan_options(band: str, f: CreditFeatures, psmi_inr: float, floor_confidenc
             "emi_share_of_floor_pct": round(emi / psmi_inr * 100.0, 1) if psmi_inr > 0 else None,
             "beyond_recommended": beyond,
         })
+    # What a lender needs to size their OWN loan from the floor: pick the share of
+    # the floor that goes to repayment each month and the length; the amount is
+    # the present value of those instalments. The engine's recommendation is one
+    # point in that space; the hard ceiling on the share is the FOIR cap (existing
+    # obligations + the new instalment may not exceed half the floor).
+    obligations = f.monthly_obligations_inr or 0.0
+    foir_room = max(0.0, _MAX_FOIR * psmi_inr - obligations)
+    recommended_emi = _emi(recommended_limit, apr, recommended)
     return {"apr": apr, "recommended_tenure_months": recommended,
+            "min_tenure_months": _MIN_TENURE_MONTHS,
             "max_tenure_months": options[-1]["tenure_months"],
             "max_emi_inr": _affordability(f, psmi_inr, recommended, apr)["max_emi_inr"],
+            "floor_inr": round(psmi_inr, 2),
+            "existing_obligations_inr": round(obligations, 2),
+            "recommended_limit_inr": recommended_limit,
+            "recommended_emi_inr": round(recommended_emi),
+            "recommended_emi_share_pct": round(recommended_emi / psmi_inr * 100.0, 1) if psmi_inr > 0 else 0.0,
+            "policy_emi_share_pct": round(_MAX_EMI_SHARE * 100.0, 1),       # share the engine itself won't go past
+            "max_emi_share_pct": round(foir_room / psmi_inr * 100.0, 1) if psmi_inr > 0 else 0.0,
+            "ceiling_inr": _ABSOLUTE_LIMIT_CEILING_INR,
             "options": options}
 
 

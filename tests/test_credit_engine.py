@@ -323,3 +323,26 @@ def test_no_loan_options_when_no_loan_is_sized():
     unsized = score_creditworthiness(CreditFeatures(identity_verified=True, data_confidence=60,
                                                     monthly_income_usd_p10=45, monthly_income_usd_p50=195))
     assert declined["loan_options"] is None and unsized["loan_options"] is None
+
+
+def test_loan_terms_let_a_lender_size_their_own_loan():
+    f = _strong()
+    r = score_creditworthiness(f)
+    lo = r["loan_options"]
+    floor = r["income_forecast"]["psmi_inr"]
+    assert lo["floor_inr"] == floor and lo["ceiling_inr"] == 1_000_000
+    # the share ceiling is the FOIR cap: obligations + new instalment <= half the floor
+    room = max(0.0, 0.5 * floor - (f.monthly_obligations_inr or 0))
+    assert abs(lo["max_emi_share_pct"] - room / floor * 100) < 0.1
+    assert lo["policy_emi_share_pct"] == 30.0
+    # the recommendation is a point inside that space
+    assert lo["recommended_limit_inr"] == r["recommended_limit_inr"]
+    assert abs(lo["recommended_emi_share_pct"] - lo["recommended_emi_inr"] / floor * 100) < 0.1
+    assert lo["recommended_emi_share_pct"] <= lo["max_emi_share_pct"] + 0.1
+
+
+def test_no_obligations_known_gives_half_the_floor_as_ceiling():
+    r = score_creditworthiness(CreditFeatures(identity_verified=True, data_confidence=70, growth_score=70,
+                                              engagement_score=70, income_consistency=70,
+                                              monthly_income_usd_p10=900, monthly_income_usd_p50=2000))
+    assert r["loan_options"]["max_emi_share_pct"] == 50.0
