@@ -193,3 +193,58 @@ def test_reason_codes_tagged_and_amount_assessed():
         assert rc["code"].startswith("ADV_")
         assert rc["credit_c"] in {"Character", "Capacity", "Capital", "Collateral", "Conditions"}
     assert r["amount_assessment"]["approved_inr"] <= r["recommended_limit_inr"]
+
+
+# ── platform payouts: real YouTube income from who paid it ───────────────────
+
+def _credit(day: str, amount: float, narration: str, **extra) -> dict:
+    return {"date": day, "amount": amount, "type": "CREDIT", "narration": narration,
+            "balance": 100_000, **extra}
+
+
+def test_youtube_payouts_identified_by_remitter():
+    a = analyze_statements(aa_samples.generate_transactions("prime"))
+    yt = a["platform_payouts"]["youtube"]
+    assert yt["months_with_payout"] == 6 and yt["payout_count"] == 6
+    assert 0 < yt["min_monthly_inr"] <= yt["median_monthly_inr"]
+    assert 0 < yt["share_of_income_pct"] < 100
+    assert sum(yt["monthly_series"].values()) == pytest_approx(yt["total_inr"])
+
+
+def test_no_platform_payer_is_reported_not_penalised():
+    with_yt = analyze_statements(aa_samples.generate_transactions("prime"))
+    thin = analyze_statements(aa_samples.generate_transactions("thin"))
+    assert thin["platform_payouts"] == {} and thin["estimate_check"] is None
+    # detecting payouts adds information only — it never changes the features scored
+    assert "platform_payouts" not in with_yt["feature_patch"]
+    assert set(with_yt["feature_patch"]) == set(thin["feature_patch"])
+
+
+def test_month_without_payout_counts_as_zero_floor():
+    txns = [_credit("2026-06-22", 40_000, "INWARD REMITTANCE GOOGLE ASIA PACIFIC PTE LTD"),
+            _credit("2026-07-05", 90_000, "Brand deal"),                      # no YouTube payout in July
+            _credit("2026-08-22", 60_000, "x", counterparty="Google Asia Pacific Pte. Ltd.")]
+    yt = analyze_statements(txns)["platform_payouts"]["youtube"]
+    assert yt["months_covered"] == 3 and yt["months_with_payout"] == 2
+    assert yt["min_monthly_inr"] == 0 and yt["median_monthly_inr"] == 40_000
+    assert yt["share_of_income_pct"] == round(100_000 / 190_000 * 100, 1)
+    assert yt["last_payout_date"] == "2026-08-22"
+
+
+def test_other_google_credits_are_not_youtube_income():
+    txns = [_credit("2026-06-10", 5_000, "UPI/GOOGLE PAY/refund from friend"),
+            _credit("2026-06-12", 2_000, "GOOGLE INDIA DIGITAL cashback")]
+    assert analyze_statements(txns)["platform_payouts"] == {}
+
+
+def test_estimate_check_compares_verified_with_prescreen():
+    txns = [_credit(f"2026-0{m}-22", 50_000, "INWARD REMITTANCE GOOGLE ASIA PACIFIC PTE LTD") for m in (6, 7, 8)]
+    chk = analyze_statements(txns, estimated_adsense_monthly_inr=100_000)["estimate_check"]
+    assert chk["verified_to_estimate_ratio"] == 0.5
+    assert analyze_statements(txns)["estimate_check"] is None
+
+
+def pytest_approx(x, tol=3):
+    class _A:
+        def __eq__(self, other): return abs(other - x) <= tol
+    return _A()

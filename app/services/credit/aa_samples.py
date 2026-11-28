@@ -13,14 +13,18 @@ import random
 from datetime import date, timedelta
 from typing import Any
 
+# How a YouTube ad-revenue wire is shown here. Payer is Google Asia Pacific Pte. Ltd.;
+# the surrounding narration format is illustrative — real text varies by bank.
+_YT = "INWARD REMITTANCE GOOGLE ASIA PACIFIC PTE LTD"
+
 # profile -> (monthly income band, income jitter, monthly EMI, bounces, starting balance, spend ratio)
 _PROFILES: dict[str, dict[str, Any]] = {
     "prime":  {"income": 330_000, "jitter": 0.10, "emi": 60_000, "bounces": 0, "start_bal": 250_000, "spend": 0.45,
-               "payouts": ["YouTube AdSense payout", "Brand deal — retainer", "Stripe affiliate"]},
+               "payouts": [_YT, "Brand deal — retainer", "Stripe affiliate"]},
     "thin":   {"income": 55_000,  "jitter": 0.45, "emi": 0,      "bounces": 0, "start_bal": 18_000,  "spend": 0.80,
                "payouts": ["Instagram bonus", "UPI collection", "Affiliate payout"]},
     "over":   {"income": 75_000,  "jitter": 0.55, "emi": 45_000, "bounces": 4, "start_bal": 9_000,   "spend": 0.95,
-               "payouts": ["Brand deal", "YouTube AdSense payout"]},
+               "payouts": ["Brand deal", _YT]},
 }
 
 _FIP = {"prime": "HDFC Bank", "thin": "Kotak 811", "over": "ICICI Bank"}

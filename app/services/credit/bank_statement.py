@@ -12,6 +12,12 @@ income and stability come from *actual monthly transaction totals and their
 recurrence*, not from guessing what each narration means. Recurring obligations
 are found by amount-recurrence across months; bounces are read from the bank's
 own factual transaction markers, not inferred.
+
+Platform payouts follow the same rule: a credit is attributed to a platform only
+by WHO PAID IT — the remitter named on the bank's own record (e.g. YouTube ad
+revenue is wired by Google Asia Pacific Pte. Ltd.). That is a fact in the
+statement, not a guess at meaning. It gives the creator's actual, settled
+platform income with no dependency on the platform's API or permissions.
 """
 
 from __future__ import annotations
@@ -27,6 +33,16 @@ from app.services.credit.engine import INR_PER_USD
 #                "narration": str, "balance": float, "category"?: str}
 
 _BOUNCE_MARKERS = ("BOUNCE", "RETURN", "ECS RTN", "INSUFFICIENT", "NACH RTN", "CHQ RTN")
+
+# Platform -> legal entities that remit its creator payouts. Matched against the
+# transaction's `counterparty` when the AA/FIP supplies one, else its narration.
+# India: AdSense / YouTube earnings are paid by wire from Google Asia Pacific Pte.
+# Ltd. (Singapore). The exact narration text varies by bank and is NOT yet
+# confirmed against real statements — extend this from real AA data, and add other
+# platforms' paying entities the same way once seen.
+_PLATFORM_PAYERS: dict[str, tuple[str, ...]] = {
+    "youtube": ("GOOGLE ASIA PACIFIC",),
+}
 
 
 def _parse_date(s: str) -> date:
@@ -56,11 +72,66 @@ def _is_bounce(txn: dict) -> bool:
     return any(m in narr for m in _BOUNCE_MARKERS)
 
 
-def analyze_statements(transactions: list[dict]) -> dict[str, Any]:
+def _paying_platform(txn: dict) -> str | None:
+    """Which platform paid this credit, by the remitter named on the record."""
+    payer = " ".join(str(txn.get(k) or "") for k in ("counterparty", "narration")).upper()
+    for platform, entities in _PLATFORM_PAYERS.items():
+        if any(e in payer for e in entities):
+            return platform
+    return None
+
+
+def _platform_payouts(by_platform: dict[str, list[tuple[date, float]]], months: list[str],
+                      total_credits: float) -> dict[str, Any]:
+    """Per-platform settled income: what actually landed, month by month.
+
+    `median` is the typical month and `min` the worst month ACROSS THE WHOLE WINDOW
+    — a month with no payout counts as zero (platforms hold payouts below a
+    threshold), because a lender has to plan for those months too.
+    """
+    out: dict[str, Any] = {}
+    for platform, payouts in by_platform.items():
+        monthly: dict[str, float] = defaultdict(float)
+        for d, amt in payouts:
+            monthly[_month_key(d)] += amt
+        series = [monthly.get(m, 0.0) for m in months]
+        out[platform] = {
+            "payout_count": len(payouts),
+            "months_with_payout": sum(1 for v in series if v > 0),
+            "months_covered": len(months),
+            "monthly_series": {m: round(monthly.get(m, 0.0)) for m in months},
+            "median_monthly_inr": round(statistics.median(series), 2),
+            "min_monthly_inr": round(min(series), 2),
+            "total_inr": round(sum(series), 2),
+            "share_of_income_pct": round(sum(series) / total_credits * 100.0, 1) if total_credits > 0 else 0.0,
+            "last_payout_date": max(d for d, _ in payouts).isoformat(),
+        }
+    return out
+
+
+def _estimate_check(verified_median: float, estimated: float | None) -> dict[str, Any] | None:
+    """Verified platform income vs the public-data estimate made before the bank was linked."""
+    if not estimated or estimated <= 0:
+        return None
+    ratio = verified_median / estimated
+    return {
+        "estimated_adsense_monthly_inr": round(estimated, 2),
+        "verified_youtube_median_monthly_inr": round(verified_median, 2),
+        "verified_to_estimate_ratio": round(ratio, 3),
+        "note": ("Bank deposits are the truth; the ratio shows how far the public-data estimate was "
+                 "off. Collect these to calibrate the estimator's RPM constants."),
+    }
+
+
+def analyze_statements(transactions: list[dict],
+                       estimated_adsense_monthly_inr: float | None = None) -> dict[str, Any]:
     """
     Derive verified cash-flow features from a list of AA transactions.
     Returns an analysis dict plus a `feature_patch` ready to merge into
     CreditFeatures before scoring.
+
+    `estimated_adsense_monthly_inr` (optional) is the pre-screen's AdSense estimate
+    for the same creator; when given, it is compared with the YouTube payouts found.
     """
     txns = sorted(
         ({**t, "_d": _parse_date(t["date"])} for t in transactions if t.get("date")),
@@ -73,6 +144,7 @@ def analyze_statements(transactions: list[dict]) -> dict[str, Any]:
     debits_by_month: dict[str, float] = defaultdict(float)
     debit_amounts_by_month: dict[float, set] = defaultdict(set)  # rounded amount -> set of months
     bounce_count = 0
+    payouts_by_platform: dict[str, list[tuple[date, float]]] = defaultdict(list)
 
     for t in txns:
         mk = _month_key(t["_d"])
@@ -80,6 +152,9 @@ def analyze_statements(transactions: list[dict]) -> dict[str, Any]:
         if t["type"].upper() == "CREDIT":
             if (t.get("category") or "").upper() != "TRANSFER":  # ignore self-transfers
                 credits_by_month[mk] += amt
+                platform = _paying_platform(t)
+                if platform:
+                    payouts_by_platform[platform].append((t["_d"], amt))
         else:
             debits_by_month[mk] += amt
             rounded = round(amt / 100.0) * 100.0            # cluster near-equal debits
@@ -125,6 +200,12 @@ def analyze_statements(transactions: list[dict]) -> dict[str, Any]:
 
     current_foir = (monthly_obligations / inc_p50) if inc_p50 > 0 else None
 
+    # ── Platform payouts: actual settled income by who paid it ───────────────
+    platform_payouts = _platform_payouts(payouts_by_platform, months, sum(credits_by_month.values()))
+    youtube = platform_payouts.get("youtube")
+    estimate_check = _estimate_check(youtube["median_monthly_inr"] if youtube else 0.0,
+                                     estimated_adsense_monthly_inr)
+
     feature_patch = {
         # Verified income (set INR + USD proxy so every income pillar reflects it)
         "bank_verified_monthly_income_inr": round(inc_p50, 2),
@@ -157,6 +238,10 @@ def analyze_statements(transactions: list[dict]) -> dict[str, Any]:
         "avg_daily_balance_inr": round(avg_daily_balance, 2),
         "net_monthly_surplus_inr": round(net_surplus, 2),
         "recurring_obligations": recurring,
+        # {} when no known platform payer appears — reported, never penalised
+        # (payouts may be below the platform's threshold or land in another account).
+        "platform_payouts": platform_payouts,
+        "estimate_check": estimate_check,
         "transaction_count": len(txns),
         "feature_patch": feature_patch,
     }

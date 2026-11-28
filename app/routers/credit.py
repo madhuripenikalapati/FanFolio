@@ -84,6 +84,8 @@ class AAFetchRequest(BaseModel):
 class AARawRequest(BaseModel):
     """Analyze caller-supplied AA transactions directly (real FIP data path)."""
     transactions: list[dict]
+    # The pre-screen's AdSense estimate for this creator, to compare with real YouTube payouts.
+    estimated_adsense_monthly_inr: float | None = None
 
 
 class YouTubeScoreRequest(BaseModel):
@@ -188,4 +190,4 @@ async def aa_analyze(req: AARawRequest):
     """Analyze real AA FIP transactions (deposit-account schema) directly."""
     if not req.transactions:
         raise HTTPException(status_code=400, detail="No transactions supplied")
-    return analyze_statements(req.transactions)
+    return analyze_statements(req.transactions, req.estimated_adsense_monthly_inr)
