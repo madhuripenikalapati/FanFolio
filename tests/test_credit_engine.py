@@ -150,11 +150,33 @@ def test_foir_breach_declines():
     assert "FOIR_ABOVE_LIMIT" in r["knockouts"] and r["decision"] == "DECLINE"
 
 
-def test_income_floor_too_low_declines():
+def test_verified_income_floor_too_low_declines():
     f = CreditFeatures(identity_verified=True, bureau_score=720, data_confidence=70,
-                       monthly_income_usd_p10=50, monthly_income_usd_p50=80)  # ~₹6.6k floor
+                       monthly_income_usd_p10=50, monthly_income_usd_p50=80,   # ~₹6.6k floor
+                       bank_verified_monthly_income_inr=6_600)
     r = score_creditworthiness(f)
     assert "INCOME_FLOOR_TOO_LOW" in r["knockouts"] and r["decision"] == "DECLINE"
+
+
+def test_unverified_low_estimate_is_not_a_decline():
+    """A low estimate from public data means we can't see the income, not that it's low."""
+    f = CreditFeatures(identity_verified=True, data_confidence=60, engagement_score=80, growth_score=80,
+                       monthly_income_usd_p10=45, monthly_income_usd_p50=195)   # a celebrity's YouTube-only estimate
+    r = score_creditworthiness(f)
+    assert r["decision"] == "REFER"
+    assert "INCOME_NOT_ESTABLISHED" in r["knockouts"]
+    assert "INCOME_FLOOR_TOO_LOW" not in r["knockouts"] and "CANNOT_AFFORD_FROM_SAFE_FLOOR" not in r["knockouts"]
+    assert r["recommended_limit_inr"] == 0 and r["indicative_apr"] is None   # no loan sized yet
+
+
+def test_unverified_zero_estimate_is_not_a_decline():
+    r = score_creditworthiness(CreditFeatures(identity_verified=True, data_confidence=60))
+    assert r["decision"] == "REFER" and "INCOME_NOT_ESTABLISHED" in r["knockouts"]
+
+
+def test_fraud_still_declines_when_income_not_established():
+    f = CreditFeatures(identity_verified=True, fraud_flag_count=1, monthly_income_usd_p10=45, monthly_income_usd_p50=195)
+    assert score_creditworthiness(f)["decision"] == "DECLINE"
 
 
 def test_thin_file_refers():

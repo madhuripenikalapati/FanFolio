@@ -158,6 +158,7 @@ async def features_from_youtube(handle: str) -> dict[str, Any]:
         "handle": channel.get("handle"),
         "subscribers": channel.get("subscriber_count"),
         "country": channel.get("country"),
+        "description": (channel.get("description") or "")[:600],
         "avg_views": metrics.get("avg_views"),
         "engagement_rate_pct": engagement_pct,
         "velocity_trend_pct": velocity,

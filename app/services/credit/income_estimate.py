@@ -37,7 +37,10 @@ _SYSTEM = (
     "Follow this method:\n"
     "1. CLASSIFY the creator as one of: youtube_first, instagram_first, creator_founder "
     "(also runs companies/ventures), educator (courses/cohorts/consulting), "
-    "media_business_owner. Use the web context.\n"
+    "media_business_owner, media_personality (an actor, TV presenter/anchor, musician, athlete "
+    "or other public figure whose main income is from work OUTSIDE their own channels — TV, "
+    "films, shows, endorsements). Use the channel description, the platform audiences and the "
+    "web context; a large following alone does not make someone youtube_first.\n"
     "2. List income streams you can QUANTIFY from public signals (reach, engagement, "
     "niche, country, industry rates, web estimates) with a monthly INR range and a one-line basis. "
     "Consider ALL typical streams, not just AdSense: brand sponsorships and integrations, "
@@ -82,6 +85,7 @@ async def estimate_income(summary: dict, adsense_monthly_usd: float, timeout: fl
     platforms = summary.get("platforms", {}) or {}
     context = {
         "creator": name,
+        "channel_description": (summary.get("description") or "")[:500],
         "country": summary.get("country"),
         "niche": summary.get("niche"),
         "youtube_subscribers": summary.get("subscribers"),

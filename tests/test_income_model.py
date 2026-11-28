@@ -175,7 +175,7 @@ def test_modest_healthy_creator_not_knocked_out_on_income():
         income_volatility=40, identity_verified=True, data_confidence=60,
     )
     out = score_creditworthiness(f)
-    assert "INCOME_FLOOR_TOO_LOW" not in out["knockouts"]
+    assert "INCOME_FLOOR_TOO_LOW" not in out["knockouts"] and "INCOME_NOT_ESTABLISHED" not in out["knockouts"]
     assert out["income_forecast"]["psmi_inr"] > 0
 
 

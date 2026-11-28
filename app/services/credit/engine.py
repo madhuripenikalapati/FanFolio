@@ -334,9 +334,18 @@ def score_creditworthiness(
         knockouts.append("RECENT_BUREAU_DEFAULT"); decline = True
     if f.bureau_score is not None and f.bureau_score < 600:
         knockouts.append("BUREAU_SCORE_BELOW_FLOOR"); refer = True
+    # A floor below the minimum is a reason to DECLINE only when the income is
+    # verified. An unverified estimate that comes out low is not evidence of low
+    # income — public data often can't see where a person earns (TV, films, brand
+    # endorsements, a business). That is a gap to verify, with no loan sized yet.
+    income_verified = f.bank_verified_monthly_income_inr is not None
+    income_not_established = psmi < _MIN_PSMI_INR and not income_verified
     if psmi < _MIN_PSMI_INR:
-        knockouts.append("INCOME_FLOOR_TOO_LOW"); decline = True
-    if afford["max_emi_inr"] <= 0:
+        if income_verified:
+            knockouts.append("INCOME_FLOOR_TOO_LOW"); decline = True
+        else:
+            knockouts.append("INCOME_NOT_ESTABLISHED"); refer = True
+    if afford["max_emi_inr"] <= 0 and not income_not_established:
         knockouts.append("CANNOT_AFFORD_FROM_SAFE_FLOOR"); decline = True
     foir, _inc = _current_foir(f)
     if foir is not None and foir >= _MAX_FOIR:
@@ -359,8 +368,8 @@ def score_creditworthiness(
         decision = "APPROVE"
 
     # ── 5. Limit / pricing ───────────────────────────────────────────────────
-    if decision == "DECLINE":
-        limit_inr, apr, tenure_out = 0, None, 0
+    if decision == "DECLINE" or income_not_established:
+        limit_inr, apr, tenure_out = 0, None, 0     # no loan can be sized yet
     else:
         limit_inr = _recommended_limit_inr(band, psmi, afford, floor_confidence)
         apr, tenure_out = _BAND_APR[band], tenure

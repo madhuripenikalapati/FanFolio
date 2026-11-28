@@ -58,6 +58,12 @@ async def features_from_creator(
     tiktok = tiktok or discovered.get("tiktok")
     twitter = twitter or discovered.get("twitter")
 
+    # TikTok has been banned in India since June 2020: an Indian creator's old
+    # account there is neither a live audience nor a source of income.
+    skipped: dict[str, str] = {}
+    if tiktok and (summary.get("country") or "").upper() == "IN":
+        tiktok, skipped["tiktok"] = None, "TikTok is banned in India"
+
     # 3. Fetch other platforms in parallel (best-effort)
     tiktok_data, twitter_data, ig_data = await asyncio.gather(
         _safe(apify.collect_tiktok(tiktok), 25) if tiktok else _noop(),
@@ -65,6 +71,12 @@ async def features_from_creator(
         # full IG scrape (followers + engagement) so we can compare health, not just reach
         _safe(apify.collect_instagram(instagram), 55) if instagram else _noop(),
     )
+
+    # The full Instagram scrape is slow and sometimes times out. Follower count is
+    # what tells us where the creator's main audience is, so fall back to the
+    # light, followers-only call rather than silently dropping Instagram.
+    if instagram and not (isinstance(ig_data, dict) and ig_data.get("followers_count")):
+        ig_data = await _safe(apify.collect_instagram_light(instagram), 35)
 
     # 4. Build the cross-platform audience map (platform -> followers)
     audiences: dict[str, int] = {"youtube": int(summary.get("subscribers") or 0)}
@@ -135,6 +147,7 @@ async def features_from_creator(
             "twitter": bool(audiences.get("twitter")),
         },
         "cross_platform_health": cross,
+        "skipped": skipped,
     }
 
     # Income NUMBERS come only from the deterministic model in features_from_youtube.
@@ -152,7 +165,27 @@ async def features_from_creator(
         inc["llm_crosscheck"] = {"scenarios": llm.get("scenarios"), "confidence": llm.get("confidence"),
                                  "note": "LLM + web estimate, for comparison only. Not used in the score."}
 
+    if inc:
+        inc["scope"] = estimate_scope(active, inc.get("creator_type"), inc.get("classification_reason"))
+        if inc["scope"]["main_income_elsewhere"]:
+            inc["coverage"] = "partial"
+
     return {"features": features, "summary": summary}
+
+
+def estimate_scope(audiences: dict[str, int], creator_type: str | None,
+                   classification_reason: str | None) -> dict[str, Any]:
+    """What the income estimate covers. It is built from YouTube alone, so say
+    plainly when YouTube is evidently not where this person mainly earns — a low
+    figure then means "we can't see their income", not "their income is low"."""
+    reasons: list[str] = []
+    primary = max(audiences, key=audiences.get) if audiences else "youtube"
+    if primary != "youtube":
+        reasons.append(f"Their largest audience is on {primary.capitalize()} "
+                       f"({audiences[primary]:,} followers vs {audiences.get('youtube', 0):,} on YouTube)")
+    if creator_type and creator_type != "youtube_first":
+        reasons.append(classification_reason or f"Classified as {creator_type.replace('_', ' ')}")
+    return {"covers": "youtube_only", "main_income_elsewhere": bool(reasons), "reasons": reasons}
 
 
 async def _noop():
