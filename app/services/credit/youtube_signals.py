@@ -79,12 +79,14 @@ def _consistency_from_views(p10: float, p50: float, p90: float, videos_per_month
     return _clamp(100.0 - monthly_spread * 25.0)
 
 
-async def features_from_youtube(handle: str) -> dict[str, Any]:
+async def features_from_youtube(handle: str, data: dict | None = None) -> dict[str, Any]:
     """
     Fetch live YouTube data for `handle` and build credit features + a summary.
-    Returns {"error": ...} if the channel can't be resolved.
+    Returns {"error": ...} if the channel can't be resolved. Pass `data` when the
+    caller has already collected the channel (so other work can start in parallel).
     """
-    data = await youtube.collect(handle)
+    if data is None:
+        data = await youtube.collect(handle)
     if data.get("error"):
         return {"error": data["error"]}
 

@@ -67,19 +67,35 @@ async def collect_instagram(instagram_username: str | None = None) -> dict:
     async with httpx.AsyncClient() as client:
         try:
             # Profile details (followers) and recent posts (engagement, brand posts)
-            # are two actor runs. Run them together: one after the other took ~50s
-            # and regularly ran past the caller's time limit.
+            # are two actor runs, each 30-75s and unpredictable. Run them together,
+            # each with its own deadline, and keep whichever arrives: losing both
+            # because one was slow changed a creator's whole result.
             url = f"https://www.instagram.com/{instagram_username}/"
+
+            async def within(coro, seconds: float):
+                try:
+                    return await asyncio.wait_for(coro, timeout=seconds)
+                except Exception:
+                    return None
+
             details, post_items = await asyncio.gather(
-                _run_actor(client, settings.apify_actor_instagram,
-                           {"directUrls": [url], "resultsType": "details"}),
-                _run_actor(client, settings.apify_actor_instagram,
-                           {"directUrls": [url], "resultsType": "posts",
-                            "resultsLimit": 30}),   # ~2 months for a daily poster: enough to see brand-post frequency
+                within(_run_actor(client, settings.apify_actor_instagram,
+                                  {"directUrls": [url], "resultsType": "details"}), 50),
+                within(_run_actor(client, settings.apify_actor_instagram,
+                                  {"directUrls": [url], "resultsType": "posts",
+                                   "resultsLimit": 30}), 70),   # ~2 months for a daily poster
             )
+            if not details and not post_items:
+                return {"error": "Instagram could not be read in time"}
             profile = details[0] if details else {}
+            posts_source = "posts"
+            if not post_items:
+                # the profile carries its 12 latest posts (no play counts): fewer, but better than none
+                post_items, posts_source = profile.get("latestPosts") or [], "profile_latest"
             posts = [p for p in (post_items or []) if "error" not in p]
-            return _parse_instagram(instagram_username, profile, posts)
+            parsed = _parse_instagram(instagram_username, profile, posts)
+            parsed["posts_source"] = posts_source
+            return parsed
         except Exception as e:
             return {"error": str(e)}
 

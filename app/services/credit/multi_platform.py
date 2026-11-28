@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.services.collectors import apify
+from app.services.collectors import apify, youtube
 from app.services.credit.handle_discovery import discover_handles
 from app.services.credit.income_estimate import estimate_income
 from app.services.credit.income_model import INR_PER_USD, estimate_personal_income
@@ -44,41 +44,65 @@ async def features_from_creator(
     twitter: str | None = None,
     auto_discover: bool = True,
 ) -> dict[str, Any]:
-    # 1. Base = real YouTube pre-screen (income, growth, engagement, controversy)
-    base = await features_from_youtube(youtube_handle)
+    # 1. The YouTube channel first: everything else hangs off it.
+    data = await youtube.collect(youtube_handle)
+    if data.get("error"):
+        return {"error": data["error"]}
+    channel = data.get("channel", {}) or {}
+    channel_name = channel.get("name") or youtube_handle
+    in_india = (channel.get("country") or "").upper() == "IN"
+
+    # 2. Two strands run side by side from here, because the slowest step by far is
+    #    reading Instagram (35-50s) and neither strand needs the other:
+    #      a) the YouTube signals (sentiment, sponsors, niche, reputation, income)
+    #      b) finding the creator's other platforms and reading them
+    async def other_platforms() -> dict[str, Any]:
+        ig, tt, tw = instagram, tiktok, twitter
+        skipped: dict[str, str] = {}
+        try:
+            if auto_discover and not (ig and tt and tw):
+                found = (await discover_handles(channel_name, None, youtube_handle=youtube_handle))["handles"]
+                ig, tt, tw = ig or found.get("instagram"), tt or found.get("tiktok"), tw or found.get("twitter")
+        except Exception:
+            pass                                    # discovery is best-effort
+        # TikTok has been banned in India since June 2020: an Indian creator's old
+        # account there is neither a live audience nor a source of income.
+        if tt and in_india:
+            tt, skipped["tiktok"] = None, "TikTok is banned in India"
+        tt_data, tw_data, ig_d = await asyncio.gather(
+            _safe(apify.collect_tiktok(tt), 25) if tt else _noop(),
+            _safe(apify.collect_twitter(channel_name, tw), 20) if tw else _noop(),
+            # full IG scrape (followers + posts) for audience health and brand posts
+            _safe(apify.collect_instagram(ig), 80) if ig else _noop(),
+        )
+        # Follower count tells us where the creator's main audience is. If the read
+        # came back without it, get it with the light, followers-only call — and keep
+        # any posts we did get rather than throwing them away.
+        if ig and not (isinstance(ig_d, dict) and ig_d.get("followers_count")):
+            light = await _safe(apify.collect_instagram_light(ig), 35)
+            if isinstance(ig_d, dict) and ig_d.get("recent_media") and isinstance(light, dict):
+                ig_d["followers_count"] = light.get("followers_count")
+            else:
+                ig_d = light
+        return {"instagram": ig, "tiktok": tt, "twitter": tw, "skipped": skipped,
+                "tiktok_data": tt_data, "twitter_data": tw_data, "ig_data": ig_d}
+
+    others_task = asyncio.create_task(other_platforms())
+    base = await features_from_youtube(youtube_handle, data=data)
     if "error" in base:
+        others_task.cancel()
         return base
     features, summary = base["features"], base["summary"]
 
-    # 2. Discover missing handles (user can override by passing them)
-    discovered = {}
-    if auto_discover and not (instagram and tiktok and twitter):
-        d = await discover_handles(summary.get("channel") or youtube_handle,
-                                   None, youtube_handle=youtube_handle)
-        discovered = d["handles"]
-    instagram = instagram or discovered.get("instagram")
-    tiktok = tiktok or discovered.get("tiktok")
-    twitter = twitter or discovered.get("twitter")
+    # The LLM + web cross-check needs only the YouTube summary, so it starts now and
+    # runs while Instagram is still being read.
+    adsense_usd = ((summary.get("income_estimate") or {}).get("streams", {})
+                   .get("adsense", {}).get("base_inr", 0)) / _INR_PER_USD
+    llm_task = asyncio.create_task(_safe(estimate_income(summary, adsense_usd), 22))
 
-    # TikTok has been banned in India since June 2020: an Indian creator's old
-    # account there is neither a live audience nor a source of income.
-    skipped: dict[str, str] = {}
-    if tiktok and (summary.get("country") or "").upper() == "IN":
-        tiktok, skipped["tiktok"] = None, "TikTok is banned in India"
-
-    # 3. Fetch other platforms in parallel (best-effort)
-    tiktok_data, twitter_data, ig_data = await asyncio.gather(
-        _safe(apify.collect_tiktok(tiktok), 25) if tiktok else _noop(),
-        _safe(apify.collect_twitter(summary.get("channel") or "", twitter), 20) if twitter else _noop(),
-        # full IG scrape (followers + engagement) so we can compare health, not just reach
-        _safe(apify.collect_instagram(instagram), 75) if instagram else _noop(),
-    )
-
-    # The full Instagram scrape is slow and sometimes times out. Follower count is
-    # what tells us where the creator's main audience is, so fall back to the
-    # light, followers-only call rather than silently dropping Instagram.
-    if instagram and not (isinstance(ig_data, dict) and ig_data.get("followers_count")):
-        ig_data = await _safe(apify.collect_instagram_light(instagram), 35)
+    other = await others_task
+    instagram, tiktok, twitter, skipped = other["instagram"], other["tiktok"], other["twitter"], other["skipped"]
+    tiktok_data, twitter_data, ig_data = other["tiktok_data"], other["twitter_data"], other["ig_data"]
 
     # 4. Build the cross-platform audience map (platform -> followers)
     audiences: dict[str, int] = {"youtube": int(summary.get("subscribers") or 0)}
@@ -150,20 +174,19 @@ async def features_from_creator(
         },
         "cross_platform_health": cross,
         "skipped": skipped,
+        # sources we looked for but could not read this time (the result is then incomplete)
+        # (a handle that was read and simply has no audience is not "unread")
+        "unread": [p for p, h, d in (("instagram", instagram, ig_data), ("tiktok", tiktok, tiktok_data))
+                   if h and (not isinstance(d, dict) or d.get("error"))],
     }
 
     # Instagram brand posts. For many creators this, not YouTube, is the main income.
     # Read how often they post paid promotions and how many people see them, then
     # re-run the same income arithmetic with that added as a stream.
-    # (Read at the same time as the LLM + web cross-check below, to save time.)
     have_posts = isinstance(ig_data, dict) and bool(ig_data.get("recent_media"))
-    adsense_usd = ((summary.get("income_estimate") or {}).get("streams", {})
-                   .get("adsense", {}).get("base_inr", 0)) / _INR_PER_USD
-    ig_activity, llm = await asyncio.gather(
-        _safe(instagram_brand_activity(ig_data, summary.get("channel") or youtube_handle), 20)
-        if have_posts else _noop(),
-        _safe(estimate_income(summary, adsense_usd), 22),
-    )
+    ig_activity = (await _safe(instagram_brand_activity(ig_data, channel_name), 20)
+                   if have_posts else None)
+    llm = await llm_task
     raw = base.get("_inputs")
     if raw and isinstance(ig_activity, dict) and ig_activity.get("available"):
         income = estimate_personal_income(raw["data"], raw["niche"], raw["brands"], instagram=ig_activity)
@@ -173,8 +196,13 @@ async def features_from_creator(
         summary["income_estimate"] = income
         summary["estimated_monthly_income_usd"] = round(income["mid_inr"] / INR_PER_USD, 2)
     elif instagram and summary.get("income_estimate"):
+        unread = summary["platforms"]["unread"]
+        reader_failed = have_posts            # posts arrived but could not be classified
+        if reader_failed and "instagram" not in unread:
+            unread.append("instagram")
         summary["income_estimate"]["unquantified_streams"].insert(
-            0, "Instagram brand posts (their posts could not be read this time)")
+            0, "Instagram brand posts (their posts could not be read this time)"
+            if "instagram" in unread else "Instagram brand posts (no public posts to read)")
 
     # Income NUMBERS come only from the deterministic model in features_from_youtube.
     # The LLM + web read is kept for what public metrics can't see — creator type

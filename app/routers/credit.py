@@ -14,7 +14,9 @@ from app.services.credit import (
     features_from_dict,
     score_creditworthiness,
 )
-from app.services.credit import aa_samples
+from datetime import datetime, timezone
+
+from app.services.credit import aa_samples, assessment_cache
 from app.services.credit.bank_statement import analyze_statements
 from app.services.credit.youtube_signals import features_from_youtube
 from app.services.credit.multi_platform import features_from_creator
@@ -132,6 +134,12 @@ class CreatorScoreRequest(BaseModel):
     auto_discover: bool = True
     analyze: bool = True            # LLM narrative note (does not affect the score)
     requested_amount_inr: float | None = None
+    refresh: bool = False           # ignore a stored assessment and run it again
+
+
+def _assessment_complete(scored: dict) -> bool:
+    """False when a source we looked for could not be read this time."""
+    return not ((scored.get("youtube") or {}).get("platforms") or {}).get("unread")
 
 
 @router.post("/score/from-creator")
@@ -140,19 +148,30 @@ async def score_from_creator(req: CreatorScoreRequest):
     Multi-platform pre-screen: YouTube + (TikTok / X / Instagram, best-effort) ->
     real cross-platform concentration -> floor model -> score. Optionally adds an
     LLM analyst note (separate from the deterministic score).
+
+    A finished, complete assessment is kept for 12 hours and served again at once;
+    pass `refresh: true` to run it afresh. `assessed_at` / `from_store` say which.
     """
-    result = await features_from_creator(
-        req.youtube_handle.strip(), instagram=req.instagram, tiktok=req.tiktok,
-        twitter=req.twitter, auto_discover=req.auto_discover,
-    )
-    if "error" in result:
-        raise HTTPException(status_code=404, detail=result["error"])
-    scored = score_creditworthiness(result["features"], requested_amount_inr=req.requested_amount_inr)
-    scored["youtube"] = result["summary"]
-    if req.analyze:
-        from app.services.credit.creator_analysis import analyze_creator
-        scored["analysis"] = await analyze_creator(result["summary"], scored)
-    return scored
+    async def run() -> dict:
+        result = await features_from_creator(
+            req.youtube_handle.strip(), instagram=req.instagram, tiktok=req.tiktok,
+            twitter=req.twitter, auto_discover=req.auto_discover,
+        )
+        if "error" in result:
+            raise HTTPException(status_code=404, detail=result["error"])
+        scored = score_creditworthiness(result["features"], requested_amount_inr=req.requested_amount_inr)
+        scored["youtube"] = result["summary"]
+        if req.analyze:
+            from app.services.credit.creator_analysis import analyze_creator
+            scored["analysis"] = await analyze_creator(result["summary"], scored)
+        return scored
+
+    key = assessment_cache.make_key(req.youtube_handle, req.instagram, req.tiktok, req.twitter,
+                                    req.auto_discover, req.analyze, req.requested_amount_inr)
+    scored, at, from_store = await assessment_cache.get_or_compute(
+        key, run, refresh=req.refresh, is_complete=_assessment_complete)
+    return {**scored, "assessed_at": datetime.fromtimestamp(at, timezone.utc).isoformat(),
+            "from_store": from_store}
 
 
 @router.post("/aa/consent")
