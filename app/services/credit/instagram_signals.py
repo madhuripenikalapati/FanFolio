@@ -12,8 +12,8 @@ recent posts and reports two observations the income model can price:
 Which posts are paid promotions is a reading task, not a word match: an outfit
 credit ("Jewellery @brand") is not a paid post, while a reel co-posted with a
 shop or a product is. Instagram's own paid-partnership label counts when present,
-but most Indian brand posts don't carry it, so an LLM reads each caption and
-answers one narrow question. It supplies an INPUT (a count); pricing and all
+but most Indian brand posts don't carry it, so an LLM reads each post, one post
+per call, and answers one narrow question. It supplies an INPUT (a count); pricing and all
 arithmetic live in `income_model`.
 
 Honest limits: a public sample of ~20 posts; undisclosed deals are invisible;
@@ -23,6 +23,7 @@ and nothing is priced.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import statistics
 from datetime import datetime, timezone
@@ -34,6 +35,8 @@ from app.core.config import settings
 
 _MIN_POSTS = 3
 _LIKES_TO_VIEWS = 10.0     # conservative reach proxy when a post has no play count
+_READ_CONCURRENCY = 10     # posts are read one at a time, this many at once
+_MIN_READ_SHARE = 0.8      # below this share of posts read, the count isn't trusted
 
 _SYSTEM = (
     "You read a creator's recent Instagram posts for a LENDER and decide which ones are PAID "
@@ -48,11 +51,11 @@ _SYSTEM = (
     "creator's own TV shows, films, videos or events; festival greetings; family and friends; "
     "posts co-authored with other people (friends, creators, photographers, event organisers). "
     "When unsure, do not count.\n"
-    "Classify EVERY post, one entry per index, as exactly one of: "
+    "You are given ONE post. Classify it as exactly one of: "
     '"paid" (a paid brand promotion as defined above), "credit" (a personal post with courtesy '
     'credits), "own_work" (their own shows, films, videos, events), "personal" (everything else).\n'
-    'Return STRICT JSON: {"posts": [{"index": int, "kind": "paid"|"credit"|"own_work"|"personal", '
-    '"brand": str (the business promoted; empty unless kind is "paid")}]}.'
+    'Return STRICT JSON: {"kind": "paid"|"credit"|"own_work"|"personal", '
+    '"brand": str (the business promoted; empty unless kind is "paid")}.'
 )
 
 
@@ -98,43 +101,55 @@ def observe(posts: list[dict], paid: dict[int, str], now: datetime | None = None
     }
 
 
+async def _read_one(client: httpx.AsyncClient, key: str, creator: str, post: dict) -> tuple[str, str] | None:
+    """(kind, brand) for a single post, judged on its own. None if the reading failed."""
+    payload = {"creator": creator, "post": {
+        "type": post.get("productType") or post.get("type"),
+        "labelled_paid_partnership": bool(post.get("paidPartnership")),
+        "co_authors": [u.get("username") for u in (post.get("coauthorProducers") or [])][:3],
+        "tagged": [u.get("username") for u in (post.get("taggedUsers") or [])][:4],
+        "caption": (post.get("caption") or "")[:600]}}
+    try:
+        resp = await client.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={"model": settings.openai_model or "gpt-4o-mini",
+                  "messages": [{"role": "system", "content": _SYSTEM},
+                               {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+                  "response_format": {"type": "json_object"},
+                  "temperature": 0, "seed": 7, "max_tokens": 60},
+        )
+        if resp.status_code != 200:
+            return None
+        d = json.loads(resp.json()["choices"][0]["message"]["content"])
+        return str(d.get("kind") or "").lower(), str(d.get("brand") or "").strip()
+    except Exception:
+        return None
+
+
 async def _read_posts(creator: str, posts: list[dict], timeout: float) -> dict[int, str] | None:
-    """Indices of posts judged to be paid promotions -> brand. None if the reading is unavailable."""
+    """Indices of posts judged to be paid promotions -> brand. None if the reading is unavailable.
+
+    Each post is judged ON ITS OWN, all at once. Judging them as one batch made a
+    post's answer depend on its neighbours: when the sample shifted by a single post,
+    a borderline one flipped and a creator's loan moved by half. Alone, the same post
+    gets the same answer whatever else is in the sample.
+    """
     key = (settings.openai_api_key or "").strip()
     if not key:
         return None
-    payload = {"creator": creator, "posts": [
-        {"index": i, "type": p.get("productType") or p.get("type"),
-         "labelled_paid_partnership": bool(p.get("paidPartnership")),
-         "co_authors": [u.get("username") for u in (p.get("coauthorProducers") or [])][:3],
-         "tagged": [u.get("username") for u in (p.get("taggedUsers") or [])][:4],
-         "caption": (p.get("caption") or "")[:320]}
-        for i, p in enumerate(posts)]}
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={"model": settings.openai_model or "gpt-4o-mini",
-                      "messages": [{"role": "system", "content": _SYSTEM},
-                                   {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-                      "response_format": {"type": "json_object"},
-                      "temperature": 0, "seed": 7, "max_tokens": 1500},
-            )
-        if resp.status_code != 200:
-            return None
-        items = json.loads(resp.json()["choices"][0]["message"]["content"]).get("posts") or []
-    except Exception:
-        return None
-    out: dict[int, str] = {}
-    for it in items:
-        try:
-            i = int(it.get("index"))
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if 0 <= i < len(posts) and str(it.get("kind") or "").lower() == "paid":
-            out[i] = str(it.get("brand") or "").strip()
-    return out
+    gate = asyncio.Semaphore(_READ_CONCURRENCY)
+
+    async def one(client: httpx.AsyncClient, post: dict):
+        async with gate:
+            return await _read_one(client, key, creator, post)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        results = await asyncio.gather(*[one(client, p) for p in posts])
+    read = [r for r in results if r is not None]
+    if len(read) < max(1, len(posts) * _MIN_READ_SHARE):
+        return None                                   # too few came back to trust a count
+    return {i: r[1] for i, r in enumerate(results) if r is not None and r[0] == "paid"}
 
 
 async def instagram_brand_activity(ig_data: dict | None, creator_name: str,

@@ -135,3 +135,44 @@ def test_activity_unavailable_when_posts_cannot_be_read(monkeypatch):
     monkeypatch.setattr(igs, "_read_posts", fake_read)
     posts = [_post(d, plays=1) for d in (1, 2, 3)]
     assert asyncio.run(igs.instagram_brand_activity({"recent_media": posts}, "X", now=IG_NOW))["available"] is False
+
+
+def _fake_reader(monkeypatch, kinds: list):
+    """Each post is read on its own: answer by position in the list given."""
+    calls = []
+    async def fake_one(client, key, creator, post):
+        calls.append(post["caption"])
+        return kinds[int(post["caption"])]
+    monkeypatch.setattr(igs.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(igs, "_read_one", fake_one)
+    return calls
+
+
+def test_each_post_is_read_on_its_own(monkeypatch):
+    kinds = [("paid", "ShopX"), ("credit", ""), ("personal", ""), ("paid", "CafeY"), ("own_work", "")]
+    calls = _fake_reader(monkeypatch, kinds)
+    posts = [_post(d, caption=str(i)) for i, d in enumerate((1, 2, 3, 4, 5))]
+    paid = asyncio.run(igs._read_posts("X", posts, 5))
+    assert paid == {0: "ShopX", 3: "CafeY"} and sorted(calls) == ["0", "1", "2", "3", "4"]   # one call per post
+
+
+def test_a_posts_answer_does_not_depend_on_its_neighbours(monkeypatch):
+    kinds = [("paid", "A"), ("personal", ""), ("paid", "B"), ("credit", ""), ("personal", "")]
+    _fake_reader(monkeypatch, kinds)
+    posts = [_post(d, caption=str(i)) for i, d in enumerate((1, 2, 3, 4, 5))]
+    full = asyncio.run(igs._read_posts("X", posts, 5))
+    shifted = asyncio.run(igs._read_posts("X", posts[1:], 5))        # the sample moves by one post
+    assert {posts[i]["caption"] for i in full} - {"0"} == {posts[1:][i]["caption"] for i in shifted}
+
+
+def test_count_is_not_trusted_when_too_few_posts_were_read(monkeypatch):
+    _fake_reader(monkeypatch, [("paid", "A"), None, None, ("personal", ""), None])   # 2 of 5 read
+    posts = [_post(d, caption=str(i)) for i, d in enumerate((1, 2, 3, 4, 5))]
+    assert asyncio.run(igs._read_posts("X", posts, 5)) is None
+
+
+def test_one_failed_read_does_not_sink_the_rest(monkeypatch):
+    _fake_reader(monkeypatch, [("paid", "A"), ("personal", ""), ("paid", "B"), ("credit", ""), None,
+                               ("personal", ""), ("personal", ""), ("personal", ""), ("personal", ""), ("personal", "")])
+    posts = [_post(d, caption=str(i)) for i, d in enumerate(range(1, 11))]
+    assert asyncio.run(igs._read_posts("X", posts, 5)) == {0: "A", 2: "B"}             # 9 of 10 read
