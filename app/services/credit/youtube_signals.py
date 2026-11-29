@@ -15,6 +15,7 @@ is a PRE-SCREEN from public data — KYC, bank and bureau are still pending.
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,6 +23,7 @@ import asyncio
 import math
 
 from app.services.collectors import youtube
+from app.services.credit import assessment_cache
 from app.services.credit.controversy import check_controversy
 from app.services.credit.sentiment import audience_sentiment
 from app.services.credit.brand_deals import brand_deal_profile
@@ -79,14 +81,38 @@ def _consistency_from_views(p10: float, p50: float, p90: float, videos_per_month
     return _clamp(100.0 - monthly_spread * 25.0)
 
 
+# The YouTube step is shared for a few minutes. The page asks for a quick
+# YouTube-only look and the full multi-platform assessment at the same time; both
+# need this step, and it should run once, not twice.
+_SHARE_SECONDS = 600
+
+
+async def collect_channel(handle: str) -> dict:
+    """youtube.collect, run once per channel while requests for it overlap."""
+    data, _at, _hit = await assessment_cache.get_or_compute(
+        assessment_cache.make_key("yt-collect", handle), lambda: youtube.collect(handle),
+        is_complete=lambda d: not d.get("error"), ttl=_SHARE_SECONDS)
+    return data
+
+
 async def features_from_youtube(handle: str, data: dict | None = None) -> dict[str, Any]:
     """
     Fetch live YouTube data for `handle` and build credit features + a summary.
     Returns {"error": ...} if the channel can't be resolved. Pass `data` when the
     caller has already collected the channel (so other work can start in parallel).
+
+    The result is shared between overlapping requests for the same channel; each
+    caller gets its own copy, because the multi-platform flow goes on to change it.
     """
+    result, _at, _hit = await assessment_cache.get_or_compute(
+        assessment_cache.make_key("yt-stage", handle), lambda: _build_from_youtube(handle, data),
+        is_complete=lambda r: "error" not in r, ttl=_SHARE_SECONDS)
+    return copy.deepcopy(result)
+
+
+async def _build_from_youtube(handle: str, data: dict | None = None) -> dict[str, Any]:
     if data is None:
-        data = await youtube.collect(handle)
+        data = await collect_channel(handle)
     if data.get("error"):
         return {"error": data["error"]}
 

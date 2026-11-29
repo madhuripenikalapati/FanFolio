@@ -39,9 +39,9 @@ def make_key(*parts: Any) -> str:
     return "|".join(norm)
 
 
-def _fresh(key: str, now: float) -> tuple[float, dict] | None:
+def _fresh(key: str, now: float, ttl: float) -> tuple[float, dict] | None:
     hit = _store.get(key)
-    if hit and now - hit[0] < TTL_SECONDS:
+    if hit and now - hit[0] < ttl:
         return hit
     _store.pop(key, None)
     return None
@@ -54,10 +54,11 @@ async def get_or_compute(
     refresh: bool = False,
     is_complete: Callable[[dict], bool] = lambda _r: True,
     clock: Callable[[], float] = time.time,
+    ttl: float = TTL_SECONDS,
 ) -> tuple[dict, float, bool]:
     """Returns (result, assessed_at_epoch, served_from_store). Errors propagate and are never stored."""
     if not refresh:
-        hit = _fresh(key, clock())
+        hit = _fresh(key, clock(), ttl)
         if hit:
             return hit[1], hit[0], True
 

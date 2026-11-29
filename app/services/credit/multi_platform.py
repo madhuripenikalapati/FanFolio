@@ -16,12 +16,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.services.collectors import apify, youtube
+from app.services.collectors import apify
 from app.services.credit.handle_discovery import discover_handles
 from app.services.credit.income_estimate import estimate_income
 from app.services.credit.income_model import INR_PER_USD, estimate_personal_income
 from app.services.credit.instagram_signals import instagram_brand_activity
-from app.services.credit.youtube_signals import features_from_youtube
+from app.services.credit.youtube_signals import collect_channel, features_from_youtube
 
 _INR_PER_USD = 83.0
 
@@ -45,7 +45,7 @@ async def features_from_creator(
     auto_discover: bool = True,
 ) -> dict[str, Any]:
     # 1. The YouTube channel first: everything else hangs off it.
-    data = await youtube.collect(youtube_handle)
+    data = await collect_channel(youtube_handle)
     if data.get("error"):
         return {"error": data["error"]}
     channel = data.get("channel", {}) or {}
