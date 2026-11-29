@@ -10,6 +10,13 @@ from app.services.collectors import apify_keys
 BASE_URL = "https://api.apify.com/v2"
 
 
+class ApifyOutOfCredit(Exception):
+    """Every pooled Apify account has used up its plan's usage for the month.
+
+    This is not a slow or failed read: retrying will not help until an account has
+    credit again, so callers report it as its own reason."""
+
+
 async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict) -> list[dict]:
     """Run an Apify actor synchronously, rotating pooled tokens on a quota/limit
     error. Apify URLs use ~ as separator, not /."""
@@ -17,15 +24,16 @@ async def _run_actor(client: httpx.AsyncClient, actor_id: str, input_data: dict)
     url = f"{BASE_URL}/acts/{actor_path}/run-sync-get-dataset-items"
     attempts = max(1, apify_keys.count())
     for _ in range(attempts):
-        resp = await client.post(url, params={"token": apify_keys.current()},
-                                 json=input_data, timeout=120)
+        token = apify_keys.current()
+        resp = await client.post(url, params={"token": token}, json=input_data, timeout=120)
         if apify_keys.is_quota_status(resp.status_code):
-            apify_keys.advance()
+            apify_keys.rest(token, resp.status_code)      # this token, not "whichever is current now"
+            if apify_keys.available() == 0:
+                break
             continue
         resp.raise_for_status()
         return resp.json()
-    resp.raise_for_status()   # all keys exhausted -> raise the last error
-    return resp.json()
+    raise ApifyOutOfCredit(f"Apify refused the run on all {attempts} account(s): HTTP {resp.status_code}")
 
 
 async def collect_twitter(creator_name: str, twitter_handle: str | None = None) -> dict:
@@ -53,6 +61,8 @@ async def collect_instagram_light(instagram_username: str | None = None) -> dict
                 "media_count": p.get("postsCount") or p.get("mediaCount"),
                 "verified": p.get("verified"),
             }
+        except ApifyOutOfCredit as e:
+            return {"error": str(e), "reason": "out_of_credit"}
         except Exception as e:
             return {"error": str(e)}
 
@@ -72,9 +82,15 @@ async def collect_instagram(instagram_username: str | None = None) -> dict:
             # because one was slow changed a creator's whole result.
             url = f"https://www.instagram.com/{instagram_username}/"
 
+            out_of_credit = False
+
             async def within(coro, seconds: float):
+                nonlocal out_of_credit
                 try:
                     return await asyncio.wait_for(coro, timeout=seconds)
+                except ApifyOutOfCredit:
+                    out_of_credit = True
+                    return None
                 except Exception:
                     return None
 
@@ -86,7 +102,9 @@ async def collect_instagram(instagram_username: str | None = None) -> dict:
                                    "resultsLimit": 30}), 70),   # ~2 months for a daily poster
             )
             if not details and not post_items:
-                return {"error": "Instagram could not be read in time"}
+                if out_of_credit:
+                    return {"error": "The account that reads Instagram is out of credit", "reason": "out_of_credit"}
+                return {"error": "Instagram could not be read in time", "reason": "timeout"}
             profile = details[0] if details else {}
             posts_source = "posts"
             if not post_items:

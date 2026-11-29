@@ -78,7 +78,8 @@ async def features_from_creator(
         # Follower count tells us where the creator's main audience is. If the read
         # came back without it, get it with the light, followers-only call — and keep
         # any posts we did get rather than throwing them away.
-        if ig and not (isinstance(ig_d, dict) and ig_d.get("followers_count")):
+        no_credit = isinstance(ig_d, dict) and ig_d.get("reason") == "out_of_credit"   # a second call would fail too
+        if ig and not no_credit and not (isinstance(ig_d, dict) and ig_d.get("followers_count")):
             light = await _safe(apify.collect_instagram_light(ig), 35)
             if isinstance(ig_d, dict) and ig_d.get("recent_media") and isinstance(light, dict):
                 ig_d["followers_count"] = light.get("followers_count")
@@ -178,6 +179,9 @@ async def features_from_creator(
         # (a handle that was read and simply has no audience is not "unread")
         "unread": [p for p, h, d in (("instagram", instagram, ig_data), ("tiktok", tiktok, tiktok_data))
                    if h and (not isinstance(d, dict) or d.get("error"))],
+        # why, when known: "out_of_credit" means retrying won't help until the data account is topped up
+        "unread_reasons": {p: d["reason"] for p, d in (("instagram", ig_data), ("tiktok", tiktok_data))
+                           if isinstance(d, dict) and d.get("error") and d.get("reason")},
     }
 
     # Instagram brand posts. For many creators this, not YouTube, is the main income.

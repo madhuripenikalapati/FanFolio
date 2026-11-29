@@ -8,6 +8,8 @@ No network: the web search and the LLM reading are replaced with fakes.
 from __future__ import annotations
 
 import asyncio
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -176,3 +178,78 @@ def test_one_failed_read_does_not_sink_the_rest(monkeypatch):
                                ("personal", ""), ("personal", ""), ("personal", ""), ("personal", ""), ("personal", "")])
     posts = [_post(d, caption=str(i)) for i, d in enumerate(range(1, 11))]
     assert asyncio.run(igs._read_posts("X", posts, 5)) == {0: "A", 2: "B"}             # 9 of 10 read
+
+
+# ── data provider out of credit is reported as its own reason ────────────────
+
+from app.services.collectors import apify as apify_mod  # noqa: E402
+
+
+def test_instagram_out_of_credit_is_not_reported_as_a_timeout(monkeypatch):
+    async def refuse(client, actor_id, input_data):
+        raise apify_mod.ApifyOutOfCredit("refused")
+    monkeypatch.setattr(apify_mod.settings, "apify_api_key", "test")
+    monkeypatch.setattr(apify_mod, "_run_actor", refuse)
+    out = asyncio.run(apify_mod.collect_instagram("someone"))
+    assert out["reason"] == "out_of_credit" and "error" in out
+    light = asyncio.run(apify_mod.collect_instagram_light("someone"))
+    assert light["reason"] == "out_of_credit"
+
+
+def test_instagram_slow_read_is_reported_as_timeout(monkeypatch):
+    async def fail(client, actor_id, input_data):
+        raise RuntimeError("network")
+    monkeypatch.setattr(apify_mod.settings, "apify_api_key", "test")
+    monkeypatch.setattr(apify_mod, "_run_actor", fail)
+    assert asyncio.run(apify_mod.collect_instagram("someone"))["reason"] == "timeout"
+
+
+# ── token pool: a refused token rests; concurrent refusals don't wrap back to it ──
+
+from app.services.collectors import apify_keys as keys_mod  # noqa: E402
+
+
+def _pool(monkeypatch, tokens):
+    monkeypatch.setattr(keys_mod, "_KEYS", list(tokens))
+    monkeypatch.setattr(keys_mod, "_resting", {})
+
+
+def test_two_concurrent_refusals_do_not_wrap_back_to_the_empty_token(monkeypatch):
+    _pool(monkeypatch, ["empty", "good"])
+    first = keys_mod.current()
+    keys_mod.rest(first); keys_mod.rest(first)          # two runs refused on the same token at once
+    assert keys_mod.current() == "good" and keys_mod.available() == 1
+
+
+def test_all_tokens_refused_means_out_of_credit(monkeypatch):
+    _pool(monkeypatch, ["a", "b"])
+    used = []
+
+    class Resp:
+        status_code = 403
+        def json(self): return {}
+        def raise_for_status(self): pass
+
+    class Client:
+        async def post(self, url, params=None, json=None, timeout=None):
+            used.append(params["token"]); return Resp()
+
+    with pytest.raises(apify_mod.ApifyOutOfCredit):
+        asyncio.run(apify_mod._run_actor(Client(), "x/y", {}))
+    assert used == ["a", "b"] and keys_mod.available() == 0
+
+
+def test_run_moves_to_the_next_token_and_succeeds(monkeypatch):
+    _pool(monkeypatch, ["empty", "good"])
+
+    class Resp:
+        def __init__(self, code): self.status_code = code
+        def json(self): return [{"ok": True}]
+        def raise_for_status(self): pass
+
+    class Client:
+        async def post(self, url, params=None, json=None, timeout=None):
+            return Resp(403 if params["token"] == "empty" else 200)
+
+    assert asyncio.run(apify_mod._run_actor(Client(), "x/y", {})) == [{"ok": True}]
+    assert keys_mod.current() == "good"                  # later runs skip the empty token
