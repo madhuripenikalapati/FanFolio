@@ -25,6 +25,10 @@ from app.services.credit.youtube_signals import collect_channel, features_from_y
 
 _INR_PER_USD = 83.0
 
+# A web-searched account must have at least this audience to be believed.
+_MIN_SEARCHED_AUDIENCE = 1_000
+_MIN_SEARCHED_SHARE = 0.005        # ... and at least 0.5% of the YouTube subscriber count
+
 
 async def _safe(coro, timeout: float):
     try:
@@ -59,10 +63,16 @@ async def features_from_creator(
     async def other_platforms() -> dict[str, Any]:
         ig, tt, tw = instagram, tiktok, twitter
         skipped: dict[str, str] = {}
+        # where each handle came from: "given" by the caller, or how discovery found it
+        origin: dict[str, str | None] = {"instagram": "given" if ig else None, "tiktok": "given" if tt else None,
+                                         "twitter": "given" if tw else None}
         try:
             if auto_discover and not (ig and tt and tw):
-                found = (await discover_handles(channel_name, None, youtube_handle=youtube_handle))["handles"]
-                ig, tt, tw = ig or found.get("instagram"), tt or found.get("tiktok"), tw or found.get("twitter")
+                d = await discover_handles(channel_name, channel.get("description"), youtube_handle=youtube_handle)
+                found, src = d["handles"], d["source"]
+                if not ig: ig, origin["instagram"] = found.get("instagram"), src.get("instagram")
+                if not tt: tt, origin["tiktok"] = found.get("tiktok"), src.get("tiktok")
+                if not tw: tw, origin["twitter"] = found.get("twitter"), src.get("twitter")
         except Exception:
             pass                                    # discovery is best-effort
         # TikTok has been banned in India since June 2020: an Indian creator's old
@@ -85,7 +95,33 @@ async def features_from_creator(
                 ig_d["followers_count"] = light.get("followers_count")
             else:
                 ig_d = light
-        return {"instagram": ig, "tiktok": tt, "twitter": tw, "skipped": skipped,
+        # An account found only by web search, with a tiny audience next to the
+        # YouTube channel, is far more likely someone else's than a real second
+        # home. Drop it and say so, rather than fold a stranger's numbers in.
+        subs = int(channel.get("subscriber_count") or 0)
+        floor = max(_MIN_SEARCHED_AUDIENCE, subs * _MIN_SEARCHED_SHARE)
+
+        def followers(p: str, data) -> int | None:
+            if not isinstance(data, dict) or data.get("error"):
+                return None
+            if p == "tiktok":
+                return (data.get("metrics") or {}).get("followers")
+            if p == "twitter":
+                return data.get("followers") or (data.get("metrics") or {}).get("followers")
+            return data.get("followers_count")
+
+        def keep(p: str, handle, data):
+            n = followers(p, data)
+            if handle and origin.get(p) == "search" and n is not None and n < floor:
+                skipped[p] = (f"@{handle} was found by web search but has only {int(n):,} followers, "
+                              f"so it is probably not their account")
+                return None, {"error": "not used"}
+            return handle, data
+
+        ig, ig_d = keep("instagram", ig, ig_d)
+        tt, tt_data = keep("tiktok", tt, tt_data)
+        tw, tw_data = keep("twitter", tw, tw_data)
+        return {"instagram": ig, "tiktok": tt, "twitter": tw, "skipped": skipped, "origin": origin,
                 "tiktok_data": tt_data, "twitter_data": tw_data, "ig_data": ig_d}
 
     others_task = asyncio.create_task(other_platforms())
@@ -175,6 +211,8 @@ async def features_from_creator(
         },
         "cross_platform_health": cross,
         "skipped": skipped,
+        # how each handle was found: "youtube_links" / "description" (the creator's own), "search", or "given"
+        "handle_source": {p: o for p, o in (other.get("origin") or {}).items() if o},
         # sources we looked for but could not read this time (the result is then incomplete)
         # (a handle that was read and simply has no audience is not "unread")
         "unread": [p for p, h, d in (("instagram", instagram, ig_data), ("tiktok", tiktok, tiktok_data))

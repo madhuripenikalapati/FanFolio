@@ -1,13 +1,25 @@
 """
 Discover a creator's other social handles from their YouTube channel.
 
-Creators almost always list their Instagram/TikTok/X in the channel description
-or links. We parse those out so the application can pre-fill the handles (the
-user can still edit/confirm them).
+Two kinds of evidence, treated very differently:
+
+  * DECLARED — links the creator put on their own YouTube About page or in the
+    channel description. These are theirs; if any exist for a platform, the
+    choice is made only among them and nothing else is considered.
+  * SEARCHED — accounts a web search returned. A search always returns something:
+    fan pages, namesakes, parody accounts. So a searched account is used only
+    when an LLM, shown the search result it came from, says it is clearly this
+    creator's own. If none is, the platform is left empty. It never falls back to
+    "the first result" — a wrong account silently corrupts the audience and
+    income read, which is worse than a missing one.
+
+`source` in the result says which kind each handle is, so later steps can be
+more careful with searched ones.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import urllib.parse
@@ -24,7 +36,7 @@ _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 _URL_PATTERNS = {
     "instagram": [r"instagram\.com/([A-Za-z0-9_.]+)"],
     "tiktok": [r"tiktok\.com/@([A-Za-z0-9_.]+)"],
-    "twitter": [r"(?:twitter|x)\.com/([A-Za-z0-9_]+)"],
+    "twitter": [r"(?<![A-Za-z0-9-])(?:twitter|x)\.com/([A-Za-z0-9_]+)"],
 }
 # Loose patterns — ONLY for free-text descriptions like "Instagram: @handle".
 # Too greedy for HTML (an 'x' inside any word would match), so url-only elsewhere.
@@ -145,45 +157,93 @@ async def _llm_pick(name: str, platform: str, candidates: list[str], timeout: fl
         return candidates[0]
 
 
+async def _llm_confirm(name: str, youtube_handle: str | None, platform: str,
+                       found: list[dict], timeout: float = 15.0) -> str | None:
+    """
+    Of the accounts a web search returned, the one that is clearly the creator's
+    OWN — or None. Shown the search result each came from, so it can tell an
+    official account from a fan page or a namesake. No answer means no account:
+    this never guesses.
+    """
+    key = (settings.openai_api_key or "").strip()
+    if not found or not key:
+        return None
+    names = [f["handle"] for f in found]
+    prompt = (
+        f'Creator: "{name}"' + (f' (YouTube {youtube_handle})' if youtube_handle else '') + '. '
+        f'A web search for their {platform} account returned these accounts, each with the '
+        f'search result it appeared in:\n{json.dumps(found, ensure_ascii=False)}\n'
+        f'Which ONE, if any, is clearly this creator\'s OWN official {platform} account? '
+        f'Fan pages, parody or tribute accounts, namesakes, brands, agencies and unrelated '
+        f'accounts are NOT theirs. If no result clearly shows the account is theirs, answer null. '
+        f'Return STRICT JSON: {{"handle": "<one of the listed handles>" or null}}.'
+    )
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": settings.openai_model or "gpt-4o-mini",
+                      "messages": [{"role": "user", "content": prompt}],
+                      "response_format": {"type": "json_object"},
+                      "temperature": 0.0, "max_tokens": 40},
+            )
+        if resp.status_code != 200:
+            return None
+        pick = json.loads(resp.json()["choices"][0]["message"]["content"]).get("handle")
+        return pick if pick in names else None
+    except Exception:
+        return None
+
+
 async def discover_handles(name: str, description: str | None = None,
                            youtube_handle: str | None = None) -> dict:
     """
-    Best-effort discovery of a creator's other social handles, most reliable first:
-      1. Scrape the YouTube About page (the creator's own declared links).
-      2. Parse the description text.
-      3. Web-search for anything still missing.
-    The user confirms/edits in the UI — this only pre-fills.
+    Best-effort discovery of a creator's other social handles.
+      1. Declared links: the YouTube About page, then the channel description.
+      2. Only for platforms with no declared link: a web search, confirmed by an
+         LLM that sees the search results. Unconfirmed -> left empty.
+    Returns {handles, source, candidates}; source is "youtube_links" |
+    "description" | "search" | None per platform.
     """
-    handles: dict[str, str | None] = {"instagram": None, "tiktok": None, "twitter": None}
-    source: dict[str, str | None] = {p: None for p in handles}
+    platforms = ("instagram", "tiktok", "twitter")
+    handles: dict[str, str | None] = {p: None for p in platforms}
+    source: dict[str, str | None] = {p: None for p in platforms}
+    candidates: dict[str, list[str]] = {p: [] for p in platforms}
 
-    # 1. Gather ALL candidates per platform: declared About-page links (best) +
-    #    description text + web search.
-    candidates: dict[str, list[str]] = {"instagram": [], "tiktok": [], "twitter": []}
-    cand_source: dict[str, str] = {}
-
+    # 1. What the creator declares themselves.
     page_blob = await _about_page_blob(youtube_handle) if youtube_handle else ""
-    for platform in candidates:
-        for h in _all_candidates(page_blob, platform):
-            candidates[platform].append(h); cand_source.setdefault(platform, "youtube_links")
-        for h in _all_candidates(description or "", platform):
-            if h not in candidates[platform]:
-                candidates[platform].append(h); cand_source.setdefault(platform, "description")
+    declared: dict[str, dict[str, str]] = {p: {} for p in platforms}       # handle -> where it was declared
+    for p in platforms:
+        for h in _all_candidates(page_blob, p):
+            declared[p].setdefault(h, "youtube_links")
+        for h in _all_candidates(description or "", p):
+            declared[p].setdefault(h, "description")
 
-    for platform in candidates:
-        if not name:
-            continue
-        organic = await serper_keys.search(f"{name} official {platform}", num=5)
+    # 2. Web search, only where nothing is declared. All platforms at once.
+    to_search = [p for p in platforms if not declared[p] and name]
+    results = await asyncio.gather(*[serper_keys.search(f"{name} official {p}", num=5) for p in to_search])
+    searched: dict[str, list[dict]] = {p: [] for p in platforms}
+    for p, organic in zip(to_search, results):
         for r in (organic or []):
             blob = f"{r.get('link', '')} {r.get('title', '')} {r.get('snippet', '')}"
-            for h in _all_candidates(blob, platform):
-                if h not in candidates[platform]:
-                    candidates[platform].append(h); cand_source.setdefault(platform, "search")
+            for h in _all_candidates(blob, p):
+                if all(f["handle"] != h for f in searched[p]):
+                    searched[p].append({"handle": h, "result_title": (r.get("title") or "")[:120],
+                                        "result_snippet": (r.get("snippet") or "")[:200],
+                                        "result_link": (r.get("link") or "")[:120]})
 
-    # 2. LLM picks the creator's PRIMARY account from the real candidates.
-    for platform in candidates:
-        picked = await _llm_pick(name, platform, candidates[platform][:8])
-        if picked:
-            handles[platform], source[platform] = picked, cand_source.get(platform)
+    async def choose(p: str) -> tuple[str | None, str | None]:
+        if declared[p]:
+            own = list(declared[p])
+            pick = own[0] if len(own) == 1 else await _llm_pick(name, p, own[:8])
+            return pick, declared[p].get(pick)
+        pick = await _llm_confirm(name, youtube_handle, p, searched[p][:8])
+        return pick, ("search" if pick else None)
+
+    picks = await asyncio.gather(*[choose(p) for p in platforms])
+    for p, (h, src) in zip(platforms, picks):
+        handles[p], source[p] = h, src
+        candidates[p] = list(declared[p]) or [f["handle"] for f in searched[p]]
 
     return {"handles": handles, "source": source, "candidates": candidates}
