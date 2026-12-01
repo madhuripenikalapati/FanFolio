@@ -26,7 +26,7 @@ from app.services.collectors import youtube
 from app.services.credit import assessment_cache
 from app.services.credit.controversy import check_controversy
 from app.services.credit.sentiment import audience_sentiment
-from app.services.credit.brand_deals import brand_deal_profile
+from app.services.credit.brand_deals import brand_deal_profile, sponsored_video_rate
 from app.services.credit.features import CreditFeatures
 from app.services.credit.income_model import INR_PER_USD, estimate_personal_income
 from app.services.credit.niche import classify_niche
@@ -120,13 +120,26 @@ async def _build_from_youtube(handle: str, data: dict | None = None) -> dict[str
     metrics = data.get("metrics", {})
     revenue = compute_revenue_proxy(data, None)          # legacy AdSense proxy (investor view)
 
-    # Controversy (web) + sentiment (comments) + brand-deal profile + content niche, in parallel.
-    controversy, sentiment, brands, niche = await asyncio.gather(
-        check_controversy(channel.get("name") or handle),
-        audience_sentiment(data.get("recent_videos", [])),
-        brand_deal_profile(channel.get("name") or handle, data.get("recent_videos", [])),
-        classify_niche(channel, data.get("recent_videos", [])),
+    # Controversy (web) + sentiment (comments) + brand-deal profile + sponsored-video
+    # count + content niche, in parallel.
+    channel_name = channel.get("name") or handle
+    recent = data.get("recent_videos", [])
+    controversy, sentiment, brands, sponsor_rate, niche = await asyncio.gather(
+        check_controversy(channel_name),
+        audience_sentiment(recent),
+        brand_deal_profile(channel_name, recent),
+        sponsored_video_rate(channel_name, recent),
+        classify_niche(channel, recent),
     )
+
+    # The per-video count is the STABLE pricing input; the profile's frequency label
+    # stays only for display. Merge the count into `brands` so income_model prefers it.
+    if isinstance(brands, dict) and isinstance(sponsor_rate, dict) and sponsor_rate.get("available"):
+        brands["sponsored_per_month"] = sponsor_rate["sponsored_per_month"]
+        brands["sponsored_seen"] = sponsor_rate["sponsored_seen"]
+        brands["sponsored_videos_read"] = sponsor_rate["videos_read"]
+        if sponsor_rate.get("brands") and not brands.get("brands"):
+            brands["brands"] = sponsor_rate["brands"]
 
     # Personal take-home income: deterministic bottom-up arithmetic. The LLM calls
     # above only supply inputs (niche, sponsor frequency); every rupee reconciles.

@@ -258,8 +258,16 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
     bd = brand_deals or {}
     detected = bool(bd.get("available"))
     freq = bd.get("deal_frequency") if detected else None
+    # Prefer the STABLE per-video count (each video judged on its own). The single
+    # frequency label leans on web snippets + transcripts (blocked on Render) and
+    # flips run to run, swinging the limit — use it only as a fallback.
+    counted_pm = bd.get("sponsored_per_month")
+    if counted_pm is not None:
+        sponsor_input, integ_raw = "per_video_count", float(counted_pm)
+    else:
+        sponsor_input, integ_raw = "frequency_label", _INTEGRATIONS_PER_MONTH.get(freq or "none", 0.0)
     # can't sell more long-form integrations than long-form videos published
-    integ_pm = min(_INTEGRATIONS_PER_MONTH.get(freq or "none", 0.0), lf_pm) if lf_typ > 0 else 0.0
+    integ_pm = min(integ_raw, lf_pm) if lf_typ > 0 else 0.0
     region_key = "IN_REGIONAL" if regional else ("IN" if india else "INTL")
     price_per_k = _SPONSOR_INR_PER_K_VIEWS[region_key]
     price_per_integration = lf_typ / 1000.0 * price_per_k
@@ -394,7 +402,9 @@ def estimate_personal_income(data: dict, niche: str | None, brand_deals: dict | 
                                   f"/ 1000 × ₹{INR_PER_USD:g}")},
             "sponsorship": {"base_inr": r(base["sponsorship"]), "low_inr": r(bad["sponsorship"]),
                             "high_inr": r(good["sponsorship"]),
-                            "deal_frequency": freq, "integrations_per_month": integ_pm,
+                            "input_method": sponsor_input, "deal_frequency": freq,
+                            "sponsored_videos_seen": bd.get("sponsored_seen"),
+                            "integrations_per_month": round(integ_pm, 2),
                             "price_per_integration_inr": r(price_per_integration),
                             "rate_inr_per_1000_views": price_per_k, "rate_region": region_key,
                             "basis": (f"{integ_pm:g}/mo × ₹{r(price_per_integration):,} "
