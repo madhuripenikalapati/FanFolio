@@ -462,11 +462,13 @@ def score_creditworthiness(
         c_rollup[c]["weight"] += pdct["weight"]
     five_c_scores = {c: round(v["weighted"] / v["weight"], 1) for c, v in c_rollup.items()}
 
-    # When identity, bureau and bank data are all absent, the score ranks the
-    # creator's PUBLIC profile — it is a provisional read, not a confident
-    # statement of financial risk. Flag it so it is never presented as a settled
-    # risk grade.
-    unverified_basis = (not f.identity_verified
+    # A pre-screen ranks the creator's PUBLIC profile on ESTIMATED income, not
+    # verified financials — a provisional read, never a settled risk grade. The
+    # driver is whether the money is VERIFIED (bank income via Account Aggregator,
+    # bureau, or bank-conduct data), NOT identity_verified — the YouTube pre-screen
+    # sets that True only to clear the KYC knockout, which used to keep this flag
+    # permanently False for every public-data assessment.
+    unverified_basis = (not income_verified
                         and f.bureau_score is None
                         and f.bounce_count_6m is None)
 
